@@ -300,7 +300,8 @@ def _send_photo(token: str, chat_id: str, thread_id: str, path: str) -> tuple:
     return False, desc.replace(token, "[REDACTED]")[:300]
 
 
-def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str = "") -> "str | None":
+def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str = "", dry_run: bool = False) -> "str | None":
+    """Handle a manual report; dry_run returns the PNG path without uploading."""
     mode, script_args = _parse_args(raw_args)
     if mode == "help":
         return _HELP
@@ -322,6 +323,8 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
             generated = _run_report([*script_args, "--image", image_path], live_block)
             if generated.startswith("usagedetails:") or not os.path.isfile(generated):
                 return plain
+            if dry_run:
+                return generated
             token = _read_env_file().get("TELEGRAM_BOT_TOKEN", "")
             if not token:
                 logger.warning("usagedetails: TELEGRAM_BOT_TOKEN 缺失，回落纯文本")
@@ -497,51 +500,10 @@ def _ensure_command_def() -> bool:
         return False
 
 
-def _replace_telegram_usage_menu_entry() -> bool:
-    """Keep /usage dispatchable, but replace its Telegram menu slot with /usagedetails.
-
-    Telegram's menu builder derives entries from the core registry and has no exclusion
-    config. Patch only that builder; typed /usage continues to work for other surfaces.
-    """
-    try:
-        from hermes_cli import commands_platforms as platforms
-        original = platforms.telegram_menu_commands
-        if getattr(original, "_usage_full_replacement", False):
-            return True
-
-        def _menu(max_commands: int = 100):
-            try:
-                # Build up to Telegram's hard cap first so /usagedetails is available even
-                # when its appended CommandDef would otherwise fall just beyond the menu cap.
-                entries, hidden = original(max_commands=100)
-                names_to_replace = {"usage", "usagedetails", "usage_details"}
-                detail = next((row for row in entries if row[0] == "usagedetails"), None)
-                usage_index = next((i for i, row in enumerate(entries) if row[0] == "usage"), None)
-                if detail is None or usage_index is None:
-                    logger.warning("usagedetails: Telegram menu replacement unavailable; keeping upstream menu")
-                    return original(max_commands=max_commands)
-
-                # Hide both command spellings from the menu (the hyphen alias is rendered
-                # as usage_details by Telegram); preserve them for manually typed commands.
-                filtered = [row for row in entries if row[0] not in names_to_replace]
-                insert_at = sum(1 for row in entries[:usage_index] if row[0] not in names_to_replace)
-                filtered.insert(insert_at, detail)
-
-                cap = max(1, min(100, int(max_commands)))
-                visible = filtered[:cap]
-                total_after_replacement = max(0, len(entries) + int(hidden or 0) - 1)
-                return visible, max(0, total_after_replacement - len(visible))
-            except Exception:
-                logger.warning("usagedetails: Telegram menu replacement failed; keeping upstream menu", exc_info=True)
-                return original(max_commands=max_commands)
-
-        _menu._usage_full_replacement = True
-        platforms.telegram_menu_commands = _menu
-        logger.info("usagedetails: Telegram menu /usage slot replaced with /usagedetails")
-        return True
-    except Exception:
-        logger.warning("usagedetails: could not patch Telegram command menu", exc_info=True)
-        return False
+# ── 菜单槽位 ────────────────────────────────────────────────────────────────
+# /usage → /usagedetails 的 Telegram 菜单槽位替换**已移交 bitty-menu 插件**（它是唯一的菜单
+# 策展点，SWAPS 表第一条）。这里不再猴补丁 telegram_menu_commands —— 两份补丁叠罗汉时
+# 「谁在内层」要靠装载顺序猜，不如集中一处。本插件只负责命令本体（注册 / 分发 / 报表）。
 
 
 def register(ctx) -> None:
@@ -555,5 +517,4 @@ def register(ctx) -> None:
         args_hint="[image|png|rich|plain] [all] [days N] [limit N]",
     )
     _ensure_command_def()
-    _replace_telegram_usage_menu_entry()
     ctx.register_hook("pre_gateway_dispatch", _pre_gateway_dispatch)
