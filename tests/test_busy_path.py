@@ -115,7 +115,7 @@ check("_match_command 不认纯文本",
       mod._match_command("usagedetails") is None)
 
 # 参数解析（用户可见面）
-check("_parse_args 空参 → 富文本", mod._parse_args("") == ("image", []))
+check("_parse_args 空参 → 图片", mod._parse_args("") == ("image", []))
 check("_parse_args PNG 显式可选", mod._parse_args("png") == ("image", []))
 check("_parse_args 裸数字 → days",
       mod._parse_args("7") == ("image", ["--days", "7"]))
@@ -213,12 +213,12 @@ res_idle = run_hook(gw_idle, "/usagedetails")
 check("空闲态 → action=skip（同一代码路径）",
       isinstance(res_idle, dict) and res_idle.get("action") == "skip", res_idle)
 
-# 忙碌 + 富文本成功 → skip，且不补发纯文本
+# 忙碌 + 发图成功 → skip，且不补发纯文本
 calls.clear()
 gw = _Gateway(busy=True)
 res = run_hook(gw, "/usagedetails")
-check("忙碌+富文本成功 → action=skip", isinstance(res, dict) and res.get("action") == "skip", res)
-check("忙碌+富文本成功 → 不补发纯文本", gw.adapter.sent == [], gw.adapter.sent)
+check("忙碌+发图成功 → action=skip", isinstance(res, dict) and res.get("action") == "skip", res)
+check("忙碌+发图成功 → 不补发纯文本", gw.adapter.sent == [], gw.adapter.sent)
 
 # target 透传正确
 check("handler 收到 (platform, chat_id, thread_id)",
@@ -235,12 +235,12 @@ run_hook(_Gateway(busy=True), "/usagedetails")
 check("有 live agent → live_block 透传",
       calls and calls[-1][2].startswith("📊"), calls)
 
-# 忙碌 + 富文本失败 → skip，且补发纯文本
+# 忙碌 + 发图失败 → skip，且补发纯文本
 mod._handle = lambda raw, target=None, live_block="": "纯文本报表内容"
 gw = _Gateway(busy=True)
 res = run_hook(gw, "/usagedetails")
-check("忙碌+富文本失败 → action=skip", isinstance(res, dict) and res.get("action") == "skip", res)
-check("忙碌+富文本失败 → 补发纯文本",
+check("忙碌+发图失败 → action=skip", isinstance(res, dict) and res.get("action") == "skip", res)
+check("忙碌+发图失败 → 补发纯文本",
       len(gw.adapter.sent) == 1 and gw.adapter.sent[0][1] == "纯文本报表内容",
       gw.adapter.sent)
 

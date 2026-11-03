@@ -23,8 +23,7 @@
    空闲态也接管的原因：空闲的插件命令分发只把 `raw_args` 递给 handler（没有 `event`/`gateway`），
    实时块取不到 live agent。一条代码路径吃两种状态，避免两边漂移。
 4. **报表拼装** —— 后端脚本收到 `USAGE_DETAILS_LIVE_BLOCK` 时把它放在【总计】之前；不传时整段省略。
-   **富文本用 `\n\n`、纯文本用 `\n`**：`sendRichMessage` 走 GFM，单个换行是「软换行」会被折成空格，
-   实时块整块挤成一坨；纯文本里 `\n` 就是换行。两条路径的 join 必须分开写，离线自检两边都断言。
+   默认投递是 PNG 图片（`sendPhoto`），纯文本只在 `plain` 或图片发送失败时出现。
 
 **为什么断言要跑子进程**：`is_gateway_known_command()` 会触发一次*真实*插件发现，而在测试
 进程里 CommandDef 已被 `register()` 注入，真实 `register()` 于是撞上判重被跳过 —— 结果被污染、

@@ -66,8 +66,6 @@ class ImageReportTests(unittest.TestCase):
         self.assertEqual(plugin._parse_args(""), ("image", []))
         self.assertEqual(plugin._parse_args("image days 7"), ("image", ["--days", "7"]))
         self.assertEqual(plugin._parse_args("png days 7"), ("image", ["--days", "7"]))
-        # 富文本下线（2026-11-03）：rich 令牌退回纯文本，且不再把 --rich 传给脚本
-        self.assertEqual(plugin._parse_args("rich days 7"), ("plain", ["--days", "7"]))
         self.assertEqual(plugin._parse_args("plain"), ("plain", []))
         self.assertEqual(plugin._parse_args("profile sub"), ("image", ["--profile", "sub"]))
 
@@ -134,7 +132,6 @@ class ImageReportTests(unittest.TestCase):
             self.assertEqual(len(photos), 1)
             self.assertEqual(photos[0][1:], ("123", "", "/tmp/fake.png"))
             self.assertEqual(sum("--image" in args for args in calls), 1)
-            self.assertEqual(sum("--rich" in args for args in calls), 0)
         finally:
             for name, value in originals.items():
                 setattr(plugin, name, value)
@@ -152,7 +149,6 @@ class ImageReportTests(unittest.TestCase):
         try:
             self.assertEqual(plugin._handle("image", ("telegram", "123", "")), "plain report")
             self.assertEqual(sum("--image" in args for args in calls), 1)
-            self.assertEqual(sum("--rich" in args for args in calls), 0)
         finally:
             for name, value in originals.items():
                 setattr(plugin, name, value)

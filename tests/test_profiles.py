@@ -90,7 +90,7 @@ def _load(home: Path, name: str = "usage_full_profiles_test"):
 
 
 def _args(**kw):
-    base = dict(date=None, today=True, days=None, all=False, rich=False,
+    base = dict(date=None, today=True, days=None, all=False,
                 image=None, limit=5, profile=None)
     base.update(kw)
     return argparse.Namespace(**base)
@@ -151,8 +151,8 @@ def test_render_mentions_profile_breakdown(tmp_path):
     rows = mod.load_rows()
     plain = mod.render_plain(rows, rows, _args())
     assert "按 Profile" in plain and "sub" in plain and "default" in plain, plain[:400]
-    # 富文本渲染已下线（2026-11-03 CH 决定：只留纯文本 + PNG）
-    assert not hasattr(mod, "render_rich"), "render_rich 应已移除"
+    out = mod.render_plain(rows, rows, _args(profile=None))
+    assert "数据源 2 个 profile" in out, out[:300]   # 头部要点明汇总了哪些 profile
 
 
 def test_sessions_are_keyed_by_profile(tmp_path):

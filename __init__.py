@@ -1,4 +1,4 @@
-"""usage-full plugin — ``/usagedetails``：token 用量报表 = 本会话实时块 + 跨窗口聚合账单，直连 Bot API 的富文本通道。
+"""usage-full plugin — ``/usagedetails``：token 用量报表 = 本会话实时块 + 跨窗口聚合账单，默认直发 PNG 图片（sendPhoto）。
 
 设计要点（与 quick_commands.exec 版本的关键差别）：
 
@@ -12,7 +12,6 @@
   注入 ``COMMAND_REGISTRY``，否则适配器的活跃会话闸会把它当「插话」打断当前轮次（见文件末尾长注释）。
 * **默认 PNG 图片**：handler 自己 ``sendPhoto`` 上传报表图，成功后返回 ``None`` ⇒ 适配器不再补发；
   上传失败/无 token 时回落到纯文本由适配器投递，绝不静默。纯文本用 ``plain`` 显式索取。
-  富文本（sendRichMessage）通道已于 2026-11-03 按要求下线。
 """
 
 from __future__ import annotations
@@ -161,7 +160,7 @@ _VALUE_FLAGS = {"--date", "--days", "--limit", "--profile"}
 
 
 def _parse_args(raw: str) -> tuple:
-    """Return ``(mode, script_args)``; mode ∈ {rich, image, plain}; rich is default."""
+    """Return ``(mode, script_args)``; mode ∈ {image, plain}; image（PNG）is default."""
     tokens = [t for t in (raw or "").replace("，", " ").replace(",", " ").split() if t]
     script_args: list = []
     mode = "image"
@@ -173,8 +172,6 @@ def _parse_args(raw: str) -> tuple:
             return "help", []
         if tok in ("plain", "text", "纯文本"):
             mode = "plain"
-        elif tok in ("rich", "富文本", "--rich"):
-            mode = "plain"          # 富文本已下线，退回纯文本
         elif tok in ("image", "png", "图片", "图", "--image"):
             mode = "image"
         elif tok in ("all", "累计", "total"):
@@ -202,7 +199,7 @@ def _parse_args(raw: str) -> tuple:
     return mode, script_args
 
 
-# ── 富文本投递 ──────────────────────────────────────────────────────────────
+# ── 图片投递 ────────────────────────────────────────────────────────────────
 
 def _message_thread_payload(chat_id: str, thread_id: str) -> dict:
     """Build Telegram topic routing fields, omitting General (id 1) which the Bot API rejects."""
@@ -369,7 +366,7 @@ async def _pre_gateway_dispatch(event=None, gateway=None, **kwargs):
 
         # 同步 handler 不能占用事件循环（网关 liveness watchdog），丢线程池执行。
         reply = await asyncio.to_thread(_handle, raw_args, (platform, chat_id, thread_id), live_block)
-        if reply:  # 富文本直发失败 → 用适配器补发纯文本，绝不静默
+        if reply:  # 直发失败/未发图 → 用适配器补发纯文本，绝不静默
             try:
                 adapter = gateway._delivery_adapter_for(source)
                 if adapter is not None:
@@ -420,7 +417,7 @@ def _ensure_command_def() -> bool:
                 continue  # 已注册（可能是我们上一轮加的，也可能是上游新增）
             cmd_def = CommandDef(
                 name=name,
-                description="token 用量报表（本会话实时块 + 跨窗口聚合，富文本直发）",
+                description="token 用量报表（本会话实时块 + 跨窗口聚合，默认 PNG）",
                 category="Session",
                 gateway_only=True,
                 busy_policy="dispatch",
@@ -451,8 +448,8 @@ def register(ctx) -> None:
     ctx.register_command(
         "usagedetails",
         handler=_handle,
-        description="token 用量报表（实时块 + 跨窗口聚合，默认富文本；image/png 可选）",
-        args_hint="[image|png|rich|plain] [all] [days N] [limit N]",
+        description="token 用量报表（实时块 + 跨窗口聚合，默认 PNG 图片）",
+        args_hint="[image|png|plain] [all] [days N] [limit N] [profile NAME]",
     )
     _ensure_command_def()
     ctx.register_hook("pre_gateway_dispatch", _pre_gateway_dispatch)
