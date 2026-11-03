@@ -159,7 +159,7 @@ def _run_report(extra_args: list, live_block: str = "") -> str:
 # ── 参数 ────────────────────────────────────────────────────────────────────
 
 # 这些 flag 需要一个值；其余 ``--xxx`` 原样透传。
-_VALUE_FLAGS = {"--date", "--days", "--limit"}
+_VALUE_FLAGS = {"--date", "--days", "--limit", "--profile"}
 
 
 def _parse_args(raw: str) -> tuple:
@@ -189,6 +189,9 @@ def _parse_args(raw: str) -> tuple:
             i += 1
         elif tok in ("limit", "top", "n") and nxt.isdigit():
             script_args += ["--limit", nxt]
+            i += 1
+        elif tok in ("profile",) and nxt:
+            script_args += ["--profile", nxt]
             i += 1
         elif tok.isdigit():
             script_args += ["--days", tok]
