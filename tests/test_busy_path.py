@@ -115,16 +115,16 @@ check("_match_command 不认纯文本",
       mod._match_command("usagedetails") is None)
 
 # 参数解析（用户可见面）
-check("_parse_args 空参 → 富文本", mod._parse_args("") == ("rich", []))
+check("_parse_args 空参 → 富文本", mod._parse_args("") == ("image", []))
 check("_parse_args PNG 显式可选", mod._parse_args("png") == ("image", []))
 check("_parse_args 裸数字 → days",
-      mod._parse_args("7") == ("rich", ["--days", "7"]))
+      mod._parse_args("7") == ("image", ["--days", "7"]))
 check("_parse_args date YYYY-MM-DD",
-      mod._parse_args("date 2026-10-01") == ("rich", ["--date", "2026-10-01"]))
+      mod._parse_args("date 2026-10-01") == ("image", ["--date", "2026-10-01"]))
 check("_parse_args 中文别名 天 N",
-      mod._parse_args("天 3") == ("rich", ["--days", "3"]))
+      mod._parse_args("天 3") == ("image", ["--days", "3"]))
 check("_parse_args top N → limit",
-      mod._parse_args("top 8") == ("rich", ["--limit", "8"]))
+      mod._parse_args("top 8") == ("image", ["--limit", "8"]))
 check("_parse_args 组合",
       mod._parse_args("plain all days 30 limit 9")
       == ("plain", ["--all", "--days", "30", "--limit", "9"]))
@@ -260,20 +260,14 @@ import textwrap  # noqa: E402
 
 _env = dict(os.environ, HERMES_HOME=str(SCRIPT.parent.parent),
             USAGE_DETAILS_LIVE_BLOCK="📊 **会话 Token 使用统计**\n模型：`m`\n上下文：1 / 2（50%）")
-for _flag, _label in (([], "纯文本"), (["--rich"], "富文本")):
-    _p = subprocess.run([sys.executable, str(SCRIPT), *_flag], capture_output=True,
-                        text=True, env=_env, timeout=60)
-    _out = _p.stdout
-    check(f"{_label}：含实时块", "会话 Token 使用统计" in _out, _p.stderr[-300:])
-    check(f"{_label}：实时块在【总计】之前",
-          _out.find("会话 Token 使用统计") < _out.find("总计"),
-          _out[:200])
-    if not _flag:
-        check("纯文本：已剥掉 markdown 记号", "**" not in _out and "`" not in _out)
-    else:
-        # 富文本里单个换行是软换行、会被折成空格 —— 实时块每行必须提成独立段落
-        check("富文本：实时块每行独立成段（不挤成一坨）",
-              "\n\n📊 **会话 Token 使用统计**" in _out, repr(_out[:120]))
+_p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True,
+                    text=True, env=_env, timeout=60)
+_out = _p.stdout
+check("纯文本：含实时块", "会话 Token 使用统计" in _out, _p.stderr[-300:])
+check("纯文本：实时块在【总计】之前",
+      _out.find("会话 Token 使用统计") < _out.find("总计"),
+      _out[:200])
+check("纯文本：已剥掉 markdown 记号", "**" not in _out and "`" not in _out)
 
 _p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True,
                     env={k: v for k, v in _env.items() if k != "USAGE_DETAILS_LIVE_BLOCK"},

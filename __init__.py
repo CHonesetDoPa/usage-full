@@ -10,10 +10,9 @@
 * **两种状态都由 ``pre_gateway_dispatch`` 钩子接管**（空闲 + 忙碌）。原因：实时块需要 event/gateway，
   而空闲态的插件命令分发只把 ``raw_args`` 递给 handler，拿不到 live agent。忙碌态还额外需要把命令
   注入 ``COMMAND_REGISTRY``，否则适配器的活跃会话闸会把它当「插话」打断当前轮次（见文件末尾长注释）。
-* **富文本直发**：handler 自己 POST ``sendRichMessage``，然后把 ``None`` 返回给网关 ——
-  ``return True, str(result) if result else None`` ⇒ 适配器不会再补发一条。
-  这条通道绕过适配器的 CJK/Desktop 护栏（``allow_cjk_rich_messages`` 默认关），是刻意的：
-  CH 要的就是原生表格。发送失败则回落到纯文本由适配器投递，绝不静默。
+* **默认 PNG 图片**：handler 自己 ``sendPhoto`` 上传报表图，成功后返回 ``None`` ⇒ 适配器不再补发；
+  上传失败/无 token 时回落到纯文本由适配器投递，绝不静默。纯文本用 ``plain`` 显式索取。
+  富文本（sendRichMessage）通道已于 2026-11-03 按要求下线。
 """
 
 from __future__ import annotations
@@ -35,7 +34,6 @@ HERMES_HOME = Path(os.environ.get("HERMES_HOME") or "/opt/data")
 SCRIPT = HERMES_HOME / "scripts" / "usage_full.py"
 ENV_FILE = HERMES_HOME / ".env"
 
-RICH_MAX_CHARS = 32000          # Bot API 10.1 rich cap 是 32768，留一点余量
 HTTP_TIMEOUT = 25               # 秒
 SCRIPT_TIMEOUT = 60             # 秒
 GMT8 = timezone(timedelta(hours=8))
@@ -44,15 +42,15 @@ _FALLBACK_PYTHON = "/usr/bin/python3"
 CMD_NAMES = ("usagedetails", "usage-details")   # Telegram 会把下划线规范成连字符，两个都收
 
 _HELP = (
-    "用法：/usagedetails [image|plain|rich] [all] [days N] [limit N] [date YYYY-MM-DD]\n"
-    "  （默认）           Telegram 富文本报表\n"
-    "  image / png        PNG 图片报表（可选）\n"
-    "  rich               Telegram 富文本报表\n"
-    "  plain              纯文本，走网关适配器\n"
+    "用法：/usagedetails [image|plain] [all] [days N] [limit N] [date YYYY-MM-DD] [profile NAME]\n"
+    "  （默认）           PNG 图片报表\n"
+    "  image / png        PNG 图片报表\n"
+    "  plain / text       纯文本，走网关适配器\n"
     "  all                累计全量（全部记账窗口）\n"
     "  days N / 天 N / d N 最近 N 天（含今天）\n"
     "  limit N / top N    Top 列表长度（默认 5）\n"
     "  date YYYY-MM-DD    指定某一天（GMT+8）\n"
+    "  profile NAME       只看一个 profile（默认汇总全部）\n"
     "  裸数字 N           等价于 days N"
 )
 
@@ -166,7 +164,7 @@ def _parse_args(raw: str) -> tuple:
     """Return ``(mode, script_args)``; mode ∈ {rich, image, plain}; rich is default."""
     tokens = [t for t in (raw or "").replace("，", " ").replace(",", " ").split() if t]
     script_args: list = []
-    mode = "rich"
+    mode = "image"
     i = 0
     while i < len(tokens):
         tok = tokens[i].lower()
@@ -175,13 +173,10 @@ def _parse_args(raw: str) -> tuple:
             return "help", []
         if tok in ("plain", "text", "纯文本"):
             mode = "plain"
-        elif tok in ("rich", "富文本"):
-            mode = "rich"
-        elif tok in ("image", "png", "图片", "图"):
+        elif tok in ("rich", "富文本", "--rich"):
+            mode = "plain"          # 富文本已下线，退回纯文本
+        elif tok in ("image", "png", "图片", "图", "--image"):
             mode = "image"
-        elif tok in ("--image", "--rich"):
-            mode = "image" if tok == "--image" else "rich"
-            script_args.append(tok)
         elif tok in ("all", "累计", "total"):
             script_args.append("--all")
         elif tok in ("days", "day", "d", "天") and nxt.isdigit():
@@ -216,49 +211,6 @@ def _message_thread_payload(chat_id: str, thread_id: str) -> dict:
         tid = int(thread_id) if thread_id.lstrip("-").isdigit() else thread_id
         payload["message_thread_id"] = tid
     return payload
-
-
-def _send_rich(token: str, chat_id: str, thread_id: str, markdown: str) -> tuple:
-    """POST ``sendRichMessage``; recover from stale topic IDs once, return ``(ok, detail)``."""
-    def post(payload: dict) -> tuple:
-        req = urllib.request.Request(
-            f"https://api.telegram.org/bot{token}/sendRichMessage",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-                body = json.loads(resp.read().decode("utf-8", "replace") or "{}")
-        except Exception as exc:  # URLError / HTTPError / JSON 解析失败
-            detail = ""
-            reader = getattr(exc, "read", None)
-            if callable(reader):
-                try:
-                    detail = reader().decode("utf-8", "replace")
-                except Exception:
-                    detail = ""
-            detail = detail or str(exc)
-            # 错误体里可能带 token 回显，只留前 300 字符
-            return False, detail.replace(token, "[REDACTED]")[:300].replace("\n", " ")
-        if isinstance(body, dict) and body.get("ok"):
-            return True, ""
-        desc = str(body.get("description") or body) if isinstance(body, dict) else str(body)
-        return False, desc.replace(token, "[REDACTED]")[:300]
-
-    payload = {**_message_thread_payload(chat_id, thread_id), "rich_message": {"markdown": markdown}}
-    ok, detail = post(payload)
-    # Mirror the Telegram adapter: retry same thread once for transient errors; if it is still
-    # missing, retry once without the stale route. Never duplicate a successful send.
-    if not ok and "message thread not found" in detail.lower() and thread_id and str(thread_id) != "1":
-        ok, retry_detail = post(payload)
-        if ok:
-            return True, ""
-        if "message thread not found" in retry_detail.lower():
-            fallback_payload = {"chat_id": chat_id, "rich_message": {"markdown": markdown}}
-            return post(fallback_payload)
-        return False, retry_detail
-    return ok, detail
 
 
 # ── handler ─────────────────────────────────────────────────────────────────
@@ -339,23 +291,6 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
             logger.warning("usagedetails: sendPhoto 失败，回落纯文本：%s", detail)
             return plain
 
-        plain = _run_report(script_args, live_block)
-        if plain.startswith("usagedetails:"):
-            return plain
-        token = _read_env_file().get("TELEGRAM_BOT_TOKEN", "")
-        if not token:
-            logger.warning("usagedetails: TELEGRAM_BOT_TOKEN 缺失，回落纯文本")
-            return plain
-
-        markdown = _run_report([*script_args, "--rich"], live_block)
-        if markdown.startswith("usagedetails:") or len(markdown) > RICH_MAX_CHARS:
-            return plain
-        ok, detail = _send_rich(token, chat_id, thread_id, markdown)
-        if ok:
-            logger.debug("usagedetails: 富文本已直发 chat=%s thread=%s", chat_id, thread_id or "-")
-            return None
-        logger.warning("usagedetails: sendRichMessage 失败，回落纯文本：%s", detail)
-        return plain
     except Exception as exc:
         logger.warning("usagedetails: handler 异常: %s", exc, exc_info=True)
         return f"usagedetails: 内部错误 {type(exc).__name__}: {exc}"

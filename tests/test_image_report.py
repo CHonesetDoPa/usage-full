@@ -62,25 +62,31 @@ class ImageReportTests(unittest.TestCase):
                 self.assertEqual(image.format, "PNG")
                 self.assertEqual(image.size, (1600, 900))
 
-    def test_usagedetails_defaults_to_rich_and_png_is_explicit_only(self):
-        self.assertEqual(plugin._parse_args(""), ("rich", []))
+    def test_usagedetails_defaults_to_png_image(self):
+        self.assertEqual(plugin._parse_args(""), ("image", []))
         self.assertEqual(plugin._parse_args("image days 7"), ("image", ["--days", "7"]))
         self.assertEqual(plugin._parse_args("png days 7"), ("image", ["--days", "7"]))
-        self.assertEqual(plugin._parse_args("rich days 7"), ("rich", ["--days", "7"]))
+        # 富文本下线（2026-11-03）：rich 令牌退回纯文本，且不再把 --rich 传给脚本
+        self.assertEqual(plugin._parse_args("rich days 7"), ("plain", ["--days", "7"]))
         self.assertEqual(plugin._parse_args("plain"), ("plain", []))
+        self.assertEqual(plugin._parse_args("profile sub"), ("image", ["--profile", "sub"]))
 
-    def test_default_mode_sends_rich_message_without_image_request(self):
-        calls = []
-        def run_report(args, live=""):
-            calls.append(args)
-            return "plain report"
-        with patch.object(plugin, "_run_report", side_effect=run_report), \
-             patch.object(plugin, "_read_env_file", return_value={"TELEGRAM_BOT_TOKEN": "test-token"}), \
-             patch.object(plugin, "_send_rich", return_value=(True, "")), \
-             patch.object(plugin, "_target", return_value=("telegram", "123", "")):
+    def test_default_mode_sends_png_photo(self):
+        calls, photos = [], []
+        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_photo")}
+        original_isfile = plugin.os.path.isfile
+        plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
+        plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
+        plugin._send_photo = lambda *args: photos.append(args) or (True, "")
+        plugin.os.path.isfile = lambda path: True
+        try:
             self.assertIsNone(plugin._handle("", ("telegram", "123", "")))
-        self.assertTrue(any(args and args[-1] == "--rich" for args in calls))
-        self.assertTrue(all("--image" not in args for args in calls))
+            self.assertEqual(len(photos), 1)
+            self.assertEqual(sum("--image" in args for args in calls), 1)
+        finally:
+            for name, value in originals.items():
+                setattr(plugin, name, value)
+            plugin.os.path.isfile = original_isfile
 
     def test_general_topic_routing_field_is_omitted_for_all_delivery_modes(self):
         self.assertEqual(plugin._message_thread_payload("-1003491905434", "1"), {"chat_id": "-1003491905434"})
@@ -112,48 +118,6 @@ class ImageReportTests(unittest.TestCase):
             self.assertEqual(len(captured), 1)
             self.assertIn(b'name="chat_id"', captured[0])
             self.assertNotIn(b'message_thread_id', captured[0])
-
-    def test_rich_send_retries_without_a_stale_topic_thread(self):
-        class Response:
-            status = 200
-            def __init__(self, body):
-                self.body = body
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return self.body
-        payloads = []
-        responses = [
-            b'{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}',
-            b'{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}',
-            b'{"ok":true,"result":{"message_id":123}}',
-        ]
-        def open_request(req, timeout):
-            payloads.append(json.loads(req.data.decode("utf-8")))
-            return Response(responses.pop(0))
-        with patch.object(plugin.urllib.request, "urlopen", open_request):
-            self.assertEqual(plugin._send_rich("test-token", "-1003491905434", "262", "report"), (True, ""))
-        self.assertEqual(len(payloads), 3)
-        self.assertEqual(payloads[0]["message_thread_id"], 262)
-        self.assertEqual(payloads[1]["message_thread_id"], 262)
-        self.assertNotIn("message_thread_id", payloads[2])
-
-    def test_rich_send_omits_general_topic_thread_id(self):
-        class Response:
-            status = 200
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                pass
-            def read(self):
-                return b'{"ok":true}'
-        captured_payload = []
-        def open_request(req, timeout):
-            captured_payload.append(json.loads(req.data.decode("utf-8")))
-            return Response()
-        with patch.object(plugin.urllib.request, "urlopen", open_request):
-            self.assertEqual(plugin._send_rich("test-token", "-1003491905434", "1", "report"), (True, ""))
-        self.assertEqual(captured_payload[0]["chat_id"], "-1003491905434")
-        self.assertNotIn("message_thread_id", captured_payload[0])
 
     def test_image_mode_sends_png_and_returns_no_text_on_success(self):
         calls = []
