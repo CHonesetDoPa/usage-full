@@ -1,0 +1,249 @@
+"""报表新维度契约（CH 2026-11-03「B 完整版」）。
+
+实现方要在 scripts/usage_full.py 里提供下面这些名字/返回形状，并让
+render_plain / render_image 多出对应段落。测试只用假 HERMES_HOME，不碰真实数据目录。
+"""
+import argparse
+import importlib.util
+import os
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "scripts" / "usage_full.py"
+
+USAGE_DDL = """
+CREATE TABLE session_model_usage (
+    session_id TEXT, model TEXT, billing_provider TEXT, billing_base_url TEXT,
+    billing_mode TEXT, task TEXT, api_call_count INTEGER,
+    input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER, reasoning_tokens INTEGER,
+    estimated_cost_usd REAL, actual_cost_usd REAL, cost_status TEXT,
+    cost_source TEXT, first_seen REAL, last_seen REAL
+)
+"""
+MSG_DDL = """
+CREATE TABLE messages (
+    session_id TEXT, role TEXT, tool_name TEXT, tool_call_id TEXT,
+    content TEXT, timestamp REAL
+)
+"""
+SESS_DDL = """
+CREATE TABLE sessions (
+    id TEXT, source TEXT, chat_type TEXT, title TEXT,
+    api_call_count INTEGER, message_count INTEGER,
+    input_tokens INTEGER, output_tokens INTEGER,
+    started_at REAL, ended_at REAL
+)
+"""
+
+
+def _now() -> float:
+    return datetime.now(timezone.utc).timestamp()
+
+
+def _make_db(path: Path, usage, msgs, sessions) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute(USAGE_DDL)
+    con.execute(MSG_DDL)
+    con.execute(SESS_DDL)
+    con.executemany(
+        "INSERT INTO session_model_usage (session_id, model, task, api_call_count,"
+        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+        " reasoning_tokens, first_seen, last_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        usage,
+    )
+    con.executemany(
+        "INSERT INTO messages (session_id, role, tool_name, content, timestamp) VALUES (?,?,?,?,?)",
+        msgs,
+    )
+    con.executemany(
+        "INSERT INTO sessions (id, source, chat_type, title, api_call_count, message_count,"
+        " input_tokens, output_tokens, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        sessions,
+    )
+    con.commit()
+    con.close()
+
+
+def _fixture(tmp_path: Path) -> Path:
+    """主 profile：两个会话（一个 cron，一个 telegram 私聊，标题可读）；sub：一个 oneshot。"""
+    home = tmp_path / "hermes"
+    t = _now() - 120
+    _make_db(
+        home / "state.db",
+        [
+            ("s-cron-1", "CMD/A", "main", 10, 100, 40, 900, 0, 10, t, t + 5),
+            ("s-tg-1", "CMD/A", "main", 6, 300, 60, 100, 0, 30, t + 20, t + 25),
+        ],
+        [
+            ("s-cron-1", "tool", "terminal", "x" * 100, t),
+            ("s-tg-1", "tool", "read_file", "y" * 50, t + 20),
+            ("s-tg-1", "user", None, "z" * 10, t + 21),
+            ("s-tg-1", "assistant", None, "a" * 40, t + 22),
+        ],
+        [
+            ("s-cron-1", "cron", "dm", "每日用量报表推送", 10, 4, 100, 40, t, t + 5),
+            ("s-tg-1", "telegram", "dm", "修复 usagedetails 跨 profile", 6, 7, 300, 60, t + 20, t + 26),
+        ],
+    )
+    _make_db(
+        home / "profiles" / "sub" / "state.db",
+        [("s-out-1", "CMD/B", "main", 5, 150, 50, 0, 0, 5, t + 40, t + 45)],
+        [("s-out-1", "tool", "terminal", "w" * 30, t + 40)],
+        [("s-out-1", "oneshot", "dm", "外包：多 profile 汇总", 5, 3, 150, 50, t + 40, t + 46)],
+    )
+    return home
+
+
+def _load(home: Path, name: str = "usage_full_dim_test"):
+    os.environ["HERMES_HOME"] = str(home)
+    os.environ.pop("HERMES_PROFILE", None)
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _args(**kw):
+    base = dict(date=None, today=True, days=None, all=False, image=None, limit=5, profile=None)
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+# ── 1. 会话元数据 ────────────────────────────────────────────────────────────
+
+def test_session_meta_carries_source_chat_type_and_title(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    meta = mod.load_session_meta()
+    assert ("default", "s-tg-1") in meta, sorted(meta)[:5]
+    row = meta[("default", "s-tg-1")]
+    assert row["source"] == "telegram" and row["chat_type"] == "dm"
+    assert row["title"] == "修复 usagedetails 跨 profile"
+    assert meta[("sub", "s-out-1")]["source"] == "oneshot"
+
+
+# ── 2. 按来源归因 ────────────────────────────────────────────────────────────
+
+def test_by_source_attributes_calls_and_tokens(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    meta = mod.load_session_meta()
+    src = mod.by_source(rows, meta)          # [(source, calls, tokens)]
+    d = {s: (c, tk) for s, c, tk in src}
+    assert d["cron"] == (10, 140), d       # 100 in + 40 out
+    assert d["telegram"] == (6, 360), d    # 300 in + 60 out
+    assert d["oneshot"] == (5, 200), d
+    assert src[0][2] >= src[-1][2], "应按 tokens 降序"
+
+
+# ── 3. 会话画像 ──────────────────────────────────────────────────────────────
+
+def test_session_stats_reports_counts_and_peak_context(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    meta = mod.load_session_meta()
+    st = mod.session_stats(rows, meta)
+    assert st["count"] == 3, st
+    assert round(st["avg_calls"], 1) == 7.0, st          # (10+6+5)/3
+    # 峰值上下文 = 单次调用最大 input+cache_read：s-cron-1 为 (100+900)/10 次
+    assert st["peak_context"] == 100, st
+    top = mod.top_sessions(rows, meta, limit=2)
+    assert len(top) == 2, top
+    assert [t["total"] for t in top] == sorted((t["total"] for t in top), reverse=True), top
+    assert "修复 usagedetails 跨 profile" in [t["title"] for t in top], top
+
+
+# ── 4. 近 N 天序列 ───────────────────────────────────────────────────────────
+
+def test_daily_series_covers_window_with_today_last(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    series = mod.daily_series(rows, days=7)
+    assert len(series) == 7, series
+    assert series[-1][1] == 700, series                   # 今天的 tokens = 400 + 300
+    assert series[-1][0] == mod.g8date(max(r[0] for r in rows)).isoformat(), series[-1]
+
+
+# ── 5. 工具量按 profile ──────────────────────────────────────────────────────
+
+def test_messages_split_by_profile(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    split = mod.load_messages_per_profile(0, _now() + 60)
+    assert set(split) == {"default", "sub"}, split
+    tools_d, _ = split["default"]
+    tools_s, _ = split["sub"]
+    d = {n: (c, ch) for n, c, ch in tools_d}
+    s = {n: (c, ch) for n, c, ch in tools_s}
+    assert d["terminal"] == (1, 100) and d["read_file"] == (1, 50), d
+    assert s["terminal"] == (1, 30), s
+
+
+# ── 6. 渲染面 ────────────────────────────────────────────────────────────────
+
+def test_plain_has_all_new_sections(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    out = mod.render_plain(rows, rows, _args())
+    for head in ("【按来源", "【会话画像", "【Profile × 类别", "【推理与输出", "【近 7 天趋势", "按 Profile"):
+        assert head in out, f"缺少段落 {head}\n{out[:800]}"
+    assert "修复 usagedetails" in out, "Top 会话要显示真实标题（长标题可截断）"
+    assert "cron" in out and "oneshot" in out
+
+
+def test_image_still_renders_png(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    out = Path(tmp_path) / "dim.png"
+    mod.render_image(rows, rows, _args(), str(out))
+    assert out.is_file() and out.stat().st_size > 10_000
+    from PIL import Image
+    with Image.open(out) as im:
+        assert im.format == "PNG" and im.size[0] == 1600
+
+
+# ── 7. 接线：新维度必须真的被渲染函数调用（防「定义了但没接线」）─────────────
+
+def _spy(mod, names):
+    calls = []
+    for name in names:
+        orig = getattr(mod, name)
+        def wrapper(*a, __n=name, __o=orig, **k):
+            calls.append(__n)
+            return __o(*a, **k)
+        setattr(mod, name, wrapper)
+    return calls
+
+
+def test_plain_and_image_actually_use_new_helpers(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    names = ["load_session_meta", "by_source", "session_stats", "top_sessions",
+             "daily_series", "load_messages_per_profile"]
+    calls = _spy(mod, names)
+    mod.render_plain(rows, rows, _args())
+    plain_calls = set(calls)
+    calls.clear()
+    out = Path(tmp_path) / "wire.png"
+    mod.render_image(rows, rows, _args(), str(out))
+    image_calls = set(calls)
+    assert {"by_source", "session_stats", "daily_series"} <= plain_calls, plain_calls
+    assert {"by_source", "daily_series", "top_sessions"} <= image_calls, image_calls
+    # 工具体量按 profile 必须两端都真的调用，不能留 if False 的死代码
+    assert "load_messages_per_profile" in plain_calls, plain_calls
+    assert "load_messages_per_profile" in image_calls, image_calls
+
+
+def test_image_grows_for_new_cards(tmp_path):
+    mod = _load(_fixture(tmp_path))
+    rows = mod.load_rows()
+    out = Path(tmp_path) / "tall.png"
+    mod.render_image(rows, rows, _args(), str(out))
+    from PIL import Image
+    with Image.open(out) as im:
+        assert im.size[0] == 1600
+        assert im.size[1] > 1000, f"新增卡片后高度应随之增长，实际 {im.size}"
