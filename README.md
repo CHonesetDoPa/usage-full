@@ -15,9 +15,11 @@
 把仓库目录放进 Hermes 的插件目录：
 
 ```bash
-git clone https://github.com/<you>/usage-full.git
+git clone <仓库地址> usage-full
 ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 ```
+
+`<仓库地址>` 换成你的 Git 服务给出的 clone 地址，GitHub / Gitea / GitLab 都行；不想用 git 的话，把目录直接拷到插件目录再软链也一样。
 
 重启网关（或让插件热重载生效）后，私聊机器人发 `/usagedetails` 即可。
 

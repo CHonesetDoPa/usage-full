@@ -1,7 +1,7 @@
 name: usage-full
-version: 2.0.0
+version: 2.0.1
 description: "/usagedetails — Hermes token 用量报表：本会话实时块（模型/token/上下文窗口/分类预估占用）+ 跨窗口聚合账单。默认直发 PNG 图片（sendPhoto，绕过 agent loop），plain 出纯文本。参数：plain / all / days N / limit N / profile NAME / wide / 16:9。出图依赖 Pillow + 一个 CJK 字体。"
-author: usage-full contributors
+author: BittyHemmy <bitty@nekoc.cc>
 kind: standalone
 platforms:
   - linux
