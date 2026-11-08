@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sqlite3
@@ -57,12 +58,80 @@ DB = os.path.join(HERE, "state.db")
 
 
 # --------------------------------------------------------------------------
+# 本地个性化配置（gitignore 掉的那层）
+#
+# 仓库里只放默认值；个人标题 / 配色 / 页脚短句 / 字体放本地 JSON，不进 git，
+# 所以 `git pull` 永远不会和你的私货打架。查找顺序（先命中先用）：
+#
+#   1. USAGE_DETAILS_LOCAL 指向的文件
+#   2. $HERMES_HOME/usage-full.local.json
+#   3. <插件目录>/local/config.json
+#
+# 字段全部可选，缺哪个用哪个的默认；未知字段忽略（不报错，方便跨版本共用一个文件）。
+
+_LOCAL_NAME = "usage-full.local.json"
+
+
+def _local_candidates() -> list:
+    env = (os.environ.get("USAGE_DETAILS_LOCAL") or "").strip()
+    plugin_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return [
+        os.path.expanduser(env) if env else "",
+        os.path.join(HERE, _LOCAL_NAME),
+        os.path.join(plugin_dir, "local", "config.json"),
+    ]
+
+
+def _load_local() -> dict:
+    """读本地配置；USAGE_DETAILS_LOCAL=off 可强制忽略（生成干净示例图 / 跑测试时用）。"""
+    if (os.environ.get("USAGE_DETAILS_LOCAL") or "").strip().lower() in ("off", "none", "0"):
+        return {}
+    env_path = (os.environ.get("USAGE_DETAILS_LOCAL") or "").strip()
+    for path in _local_candidates():
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            print(f"[usage-full] 本地配置无法解析，已忽略：{path}（{exc}）", file=sys.stderr)
+            # 显式指定的文件坏了就不要偷偷换成别的候选（用户会以为配置生效了）。
+            if env_path and os.path.abspath(path) == os.path.abspath(os.path.expanduser(env_path)):
+                return {}
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+LOCAL = _load_local()
+
+DEFAULT_THEME = {
+    "bg": "#0d1118", "panel": "#151b25", "line": "#283243",
+    "ink": "#edf2f8", "muted": "#a8b4c5", "dim": "#738198",
+    "amber": "#f4b544", "green": "#43c995", "blue": "#75a8ff",
+}
+
+
+def theme() -> dict:
+    """默认配色 + 本地 theme 覆盖（只认已知键，值非空字符串）。"""
+    th = dict(DEFAULT_THEME)
+    user = LOCAL.get("theme")
+    if isinstance(user, dict):
+        for key, val in user.items():
+            if key in th and isinstance(val, str) and val.strip():
+                th[key] = val.strip()
+    return th
+
+
+# --------------------------------------------------------------------------
 # 字体：CJK 字形覆盖是硬要求（全站中文 + 「…」「·」），这里按序找第一个存在的候选。
-# USAGE_DETAILS_FONT 可指定单个 TTF/OTF/TTC；都没有时退回 Pillow 内置位图字体（不出豆腐块，
-# 但只有 ASCII —— 中文会变成方块，这时脚本会在 stderr 提醒一次）。
+# USAGE_DETAILS_FONT 或本地配置 font 可指定单个 TTF/OTF/TTC；都没有时退回 Pillow 内置
+# 位图字体（不出豆腐块，但只有 ASCII —— 中文会变成方块）。
 
 _FONT_CANDIDATES = (
     os.environ.get("USAGE_DETAILS_FONT", ""),
+    str(LOCAL.get("font") or ""),
     os.path.join(HERE, "fonts", "NotoSansSC.ttf"),
     os.path.join(HERE, "fonts", "NotoSansCJK-Regular.ttc"),
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -466,10 +535,20 @@ def sid_label(sid: str) -> str:
 # --------------------------------------------------------------------------
 # 页脚短句：优先从问候池里按日期取一条（同一天稳定），取不到用内置的
 
-# 页脚短句池：优先读 USAGE_DETAILS_GREETINGS 指向的文件（每行一条，# 开头为注释），
-# 未配置或读不到时用下面这几条内置的。
-GREETINGS_FILE = os.environ.get("USAGE_DETAILS_GREETINGS", "")
-TITLE = os.environ.get("USAGE_DETAILS_TITLE", "Hermes Token 用量")
+# 页脚短句池：优先 USAGE_DETAILS_GREETINGS，其次本地配置的 quips_file（每行一条，# 开头为注释），
+# 都没配就用下面这几条内置的。
+GREETINGS_FILE = (os.environ.get("USAGE_DETAILS_GREETINGS")
+                  or str(LOCAL.get("quips_file") or "")).strip()
+TITLE = (os.environ.get("USAGE_DETAILS_TITLE")
+         or str(LOCAL.get("title") or "") or "Hermes Token 用量").strip()
+SUBTITLE = str(LOCAL.get("subtitle") or "").strip()
+FOOTER_NOTE = str(LOCAL.get("footer_note") or "").strip()
+
+
+def footer_line() -> str:
+    """页脚：短句 [+ 分隔符 + 自定义落款]。"""
+    quip = daily_quip()
+    return f"{quip}   ·   {FOOTER_NOTE}" if FOOTER_NOTE else quip
 QUIPS = (
     "账本上的每个数字，都是一次真实的调用。",
     "上下文越长，读缓存越值。",
@@ -521,6 +600,8 @@ def render_plain(rows, all_rows, args) -> str:
         if day else "无记录"
     )
     L.append(f"🐾 {TITLE} (details)")
+    if SUBTITLE:
+        L.append(SUBTITLE)
     L.append(f"窗口 {label}")
     L.append(f"覆盖 {span} · GMT+8 · 生成于 {now8.strftime('%Y-%m-%d %H:%M')}")
 
@@ -728,7 +809,7 @@ def render_plain(rows, all_rows, args) -> str:
     )
 
     L.append("")
-    L.append(f"—— {daily_quip()}")
+    L.append(f"—— {footer_line()}")
     L.append("更多窗口: /usagedetails all / days N / date YYYY-MM-DD / plain")
     return "\n".join(L)
 
@@ -744,9 +825,10 @@ def render_image(rows, all_rows, args, path: str) -> str:
     lo, hi, label = window(args)
     day = [r for r in rows if lo <= r[0] < hi]
     W, M, GAP = 1600, 56, 20
-    BG, PANEL, LINE = "#0d1118", "#151b25", "#283243"
-    INK, MUTED, DIM = "#edf2f8", "#a8b4c5", "#738198"
-    AMBER, GREEN, BLUE = "#f4b544", "#43c995", "#75a8ff"
+    TH = theme()
+    BG, PANEL, LINE = TH["bg"], TH["panel"], TH["line"]
+    INK, MUTED, DIM = TH["ink"], TH["muted"], TH["dim"]
+    AMBER, GREEN, BLUE = TH["amber"], TH["green"], TH["blue"]
     font_path = _font_path()
 
     def font(size, bold=False):
@@ -998,7 +1080,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
         d.text((x, y6 + 80), name, font=f_small, fill=MUTED)
         d.text((x, y6 + 106), value, font=f_value, fill=INK)
     d.line((M + 28, y6 + life_h - 62, W - M - 28, y6 + life_h - 62), fill=LINE, width=1)
-    d.text((M + 28, y6 + life_h - 50), daily_quip(), font=f_body, fill=MUTED)
+    d.text((M + 28, y6 + life_h - 50), footer_line(), font=f_body, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
           W - M - 28, y6 + life_h - 46, f_small, DIM)
@@ -1024,9 +1106,10 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     S = 1.5                      # 字号缩放：宽屏看着更舒服，但别把 1600 画布拉大
     M = 90                       # 左右安全边（1600 版的 56 * 1.6）
     GAP = 24
-    BG, PANEL, LINE = "#0d1118", "#151b25", "#283243"
-    INK, MUTED, DIM = "#edf2f8", "#a8b4c5", "#738198"
-    AMBER, GREEN, BLUE = "#f4b544", "#43c995", "#75a8ff"
+    TH = theme()
+    BG, PANEL, LINE = TH["bg"], TH["panel"], TH["line"]
+    INK, MUTED, DIM = TH["ink"], TH["muted"], TH["dim"]
+    AMBER, GREEN, BLUE = TH["amber"], TH["green"], TH["blue"]
     font_path = _font_path()
 
     def font(size, bold=False):
@@ -1257,7 +1340,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── 页脚 ───────────────────────────────────────────────────────────────
     d.line((M, H - 46, W - M, H - 46), fill=LINE, width=1)
-    d.text((M, H - 36), fit(daily_quip(), f_small, 1500), font=f_small, fill=MUTED)
+    d.text((M, H - 36), fit(footer_line(), f_small, 1500), font=f_small, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
           W - M, H - 36, f_small, DIM)
@@ -1270,6 +1353,12 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 # --------------------------------------------------------------------------
 # 命令入口
 
+def _default_aspect() -> str:
+    """本地配置里的默认版式；非法值退回 tall。"""
+    want = str(LOCAL.get("aspect") or "").strip()
+    return want if want in ("tall", "16:9", "16:10") else "tall"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Hermes token 用量全量分析")
     ap.add_argument("--date", help="目标 GMT+8 日期 YYYY-MM-DD")
@@ -1280,7 +1369,7 @@ def main() -> None:
                     help="输出单张 PNG 用量报表；可选指定保存路径")
     ap.add_argument("--limit", type=int, default=5, help="会话 Top N（默认 5）")
     ap.add_argument("--profile", help="只统计指定 profile（大小写不敏感）")
-    ap.add_argument("--aspect", default="tall", choices=["tall", "16:9", "16:10"],
+    ap.add_argument("--aspect", default=_default_aspect(), choices=["tall", "16:9", "16:10"],
                     help="PNG 版式：tall 竖版（默认）/ 16:9 / 16:10 宽屏")
     args = ap.parse_args()
 

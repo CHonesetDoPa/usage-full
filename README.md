@@ -79,7 +79,42 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 | `USAGE_DETAILS_TITLE` | `Hermes Token 用量` | 报表标题 / 图内标题 |
 | `USAGE_DETAILS_FONT` | 自动探测 | 出图字体（TTF/OTF/TTC） |
 | `USAGE_DETAILS_GREETINGS` | 空 | 页脚短句池文件，每行一条，`#` 开头为注释；留空用内置几条 |
+| `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化配置文件路径，见下节；设 `off` 可强制忽略 |
 | `TELEGRAM_BOT_TOKEN` | 读 `$HERMES_HOME/.env` | 直发图片用；缺失时自动回落纯文本 |
+
+### 本地个性化（不进 git）
+
+想把报表改成自己的样子，**不要改代码**——个人内容放本地 JSON，仓库保持干净：
+
+```bash
+cp -r local.example local && $EDITOR local/config.json
+```
+
+`local/` 已在 `.gitignore` 里，所以 `git pull` 更新插件不会覆盖你的配置，你的配置也不会被推到公开仓。
+
+```json
+{
+  "title": "我的账本",
+  "subtitle": "实时 + 聚合",
+  "footer_note": "内部数据，勿外传",
+  "font": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "quips_file": "local/quips.txt",
+  "aspect": "16:10",
+  "theme": { "amber": "#ff8800", "green": "#3ddc97" }
+}
+```
+
+| 字段 | 作用 |
+| --- | --- |
+| `title` | 报表标题 / 图内标题（默认 `Hermes Token 用量`） |
+| `subtitle` | 纯文本报表标题下的一行副标题 |
+| `footer_note` | 页脚落款，拼在每日短句后面 |
+| `font` | 出图字体，等价于 `USAGE_DETAILS_FONT` |
+| `quips_file` | 页脚短句池，每行一条，`#` 注释；同一天固定取同一条 |
+| `aspect` | 默认版式：`tall` / `16:9` / `16:10` |
+| `theme` | 配色覆盖：`bg` `panel` `line` `ink` `muted` `dim` `amber` `green` `blue` |
+
+查找顺序：`USAGE_DETAILS_LOCAL` → `$HERMES_HOME/usage-full.local.json` → `<插件目录>/local/config.json`。未知字段忽略，坏 JSON 只打一行警告并回落默认；`USAGE_DETAILS_LOCAL=off` 可强制忽略全部本地配置（生成干净示例图时用）。
 
 ### 字体
 

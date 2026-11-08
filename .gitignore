@@ -11,6 +11,9 @@ cache/
 *.png
 !docs/*.png
 
+# 本地个性化（个人的标题/配色/短句/字体，不进 git）
+local/
+
 # 系统
 .DS_Store
 Thumbs.db

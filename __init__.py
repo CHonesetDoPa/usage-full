@@ -164,6 +164,11 @@ def _run_report(extra_args: list, live_block: str = "") -> str:
         return f"usagedetails: 缺少后端脚本 {SCRIPT}"
     env = dict(os.environ)
     env["HERMES_HOME"] = str(HERMES_HOME)
+    # 本地个性化配置只在插件目录里时（脚本装在$HERMES_HOME/scripts 的旧装法），
+    # 显式告诉脚本去哪找；脚本自己也会顺手找 $HERMES_HOME/usage-full.local.json。
+    local_cfg = PLUGIN_DIR / "local" / "config.json"
+    if local_cfg.is_file() and not env.get("USAGE_DETAILS_LOCAL"):
+        env["USAGE_DETAILS_LOCAL"] = str(local_cfg)
     if live_block:
         # 脚本是独立进程，看不到 live agent —— 实时块只能这样传进去。
         env["USAGE_DETAILS_LIVE_BLOCK"] = live_block
