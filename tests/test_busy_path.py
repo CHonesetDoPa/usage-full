@@ -296,6 +296,8 @@ _db.commit()
 _db.close()
 
 _env = dict(os.environ, HERMES_HOME=str(_tmp_home),
+            # 关掉本地个性化：个人副标题/落款会污染「实时块省略」这类断言
+            USAGE_DETAILS_LOCAL="off",
             USAGE_DETAILS_LIVE_BLOCK="📊 **会话 Token 使用统计**\n模型：`m`\n上下文：1 / 2（50%）")
 _p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True,
                     text=True, env=_env, timeout=60)
