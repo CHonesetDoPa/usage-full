@@ -69,9 +69,13 @@ class DailyReportRouteTests(unittest.TestCase):
             calls.append(list(args))
             return "/tmp/report.png" if "--image" in args else "text report"
 
+        # 出图设置会记忆在 state/ 下（面板里选过的配色/版式）——测试必须与它隔离，
+        # 否则跑测试的机器上选了亮色就会让这里的参数断言随机失败。
         with patch.object(plugin, "_run_report", side_effect=run_report), \
+             patch.object(plugin, "_remembered_theme", return_value=""), \
+             patch.object(plugin, "_remembered_aspect", return_value=""), \
              patch.object(plugin.os.path, "isfile", return_value=True), \
-             patch.object(plugin, "_send_photo") as send_photo:
+             patch.object(plugin, "_send_image") as send_photo:
             result = plugin._handle(
                 "image date 2026-10-08",
                 target=("telegram", "123", ""),

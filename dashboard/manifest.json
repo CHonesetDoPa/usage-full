@@ -1,6 +1,6 @@
 {
   "name": "usage-full",
-  "label": "用量账本",
+  "label": "Usage Details",
   "description": "Bitty 的 token 账本 —— /usagedetails 的 dashboard 面板：总计、Profile、类别、模型、时段、来源、会话画像、近 7 天趋势，外加一键出图（同一条 PNG 报表）。",
   "icon": "BarChart3",
   "version": "1.0.0",

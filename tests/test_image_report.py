@@ -47,7 +47,7 @@ class ImageReportTests(unittest.TestCase):
             self.assertEqual(result, str(out))
             with Image.open(out) as image:
                 self.assertEqual(image.format, "PNG")
-                self.assertEqual(image.width, 1600)
+                self.assertEqual(image.width, 2200)
                 self.assertGreaterEqual(image.height, 1000)
                 self.assertEqual(image.getbbox(), (0, 0, image.width, image.height))
                 self.assertGreater(len(image.convert("RGB").getcolors(image.width * image.height) or []), 100)
@@ -60,7 +60,7 @@ class ImageReportTests(unittest.TestCase):
             usage.render_image(fixture_rows(), fixture_rows(), args, str(out))
             with Image.open(out) as image:
                 self.assertEqual(image.format, "PNG")
-                self.assertEqual(image.size, (1600, 900))
+                self.assertEqual(image.size, (2200, 900))
 
     def test_usagedetails_defaults_to_png_image(self):
         self.assertEqual(plugin._parse_args(""), ("image", []))
@@ -71,11 +71,11 @@ class ImageReportTests(unittest.TestCase):
 
     def test_default_mode_sends_png_photo(self):
         calls, photos = [], []
-        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_photo")}
+        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_image")}
         original_isfile = plugin.os.path.isfile
         plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
         plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
-        plugin._send_photo = lambda *args: photos.append(args) or (True, "")
+        plugin._send_image = lambda *a, **k: photos.append(a) or (True, "")
         plugin.os.path.isfile = lambda path: True
         try:
             self.assertIsNone(plugin._handle("", ("telegram", "123", "")))
@@ -94,7 +94,7 @@ class ImageReportTests(unittest.TestCase):
             "chat_id": "-1003491905434", "message_thread_id": 262,
         })
 
-    def test_send_photo_omits_general_topic_id(self):
+    def test_send_image_omits_general_topic_id(self):
         class Response:
             status = 200
             def __enter__(self): return self
@@ -110,7 +110,7 @@ class ImageReportTests(unittest.TestCase):
                 return Response()
             plugin.urllib.request.urlopen = open_request
             try:
-                self.assertEqual(plugin._send_photo("test-token", "-1003491905434", "1", str(image)), (True, ""))
+                self.assertEqual(plugin._send_image("test-token", "-1003491905434", "1", str(image)), (True, ""))
             finally:
                 plugin.urllib.request.urlopen = original_urlopen
             self.assertEqual(len(captured), 1)
@@ -120,11 +120,11 @@ class ImageReportTests(unittest.TestCase):
     def test_image_mode_sends_png_and_returns_no_text_on_success(self):
         calls = []
         photos = []
-        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_photo", "_target")}
+        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_image", "_target")}
         original_isfile = plugin.os.path.isfile
         plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
         plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
-        plugin._send_photo = lambda *args: photos.append(args) or (True, "")
+        plugin._send_image = lambda *a, **k: photos.append(a) or (True, "")
         plugin._target = lambda: ("telegram", "123", "")
         plugin.os.path.isfile = lambda path: True
         try:
@@ -139,11 +139,11 @@ class ImageReportTests(unittest.TestCase):
 
     def test_image_mode_falls_back_to_plain_report_on_upload_error(self):
         calls = []
-        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_photo", "_target")}
+        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_image", "_target")}
         original_isfile = plugin.os.path.isfile
         plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
         plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
-        plugin._send_photo = lambda *args: (False, "test failure")
+        plugin._send_image = lambda *a, **k: (False, "test failure")
         plugin._target = lambda: ("telegram", "123", "")
         plugin.os.path.isfile = lambda path: True
         try:
@@ -153,6 +153,25 @@ class ImageReportTests(unittest.TestCase):
             for name, value in originals.items():
                 setattr(plugin, name, value)
             plugin.os.path.isfile = original_isfile
+
+class WideAspectTests(unittest.TestCase):
+    """宽屏版式：插件令牌 → 脚本参数（画布尺寸另有 test_aspect.py 覆盖）。"""
+
+    def test_plugin_tokens_map_to_aspect(self):
+        for raw, want in (
+            ("wide", ["--aspect", "16:10"]),      # wide 默认 16:10（2026-11-03 CH 定）
+            ("宽屏", ["--aspect", "16:10"]),
+            ("16:10", ["--aspect", "16:10"]),
+            ("16:9", ["--aspect", "16:9"]),
+            ("plain wide", ["--aspect", "16:10"]),
+            ("days 7 wide", ["--days", "7", "--aspect", "16:10"]),
+            ("days 7 16:9", ["--days", "7", "--aspect", "16:9"]),
+        ):
+            self.assertEqual(plugin._parse_args(raw), ("image" if "plain" not in raw else "plain", want), raw)
+
+    def test_default_has_no_aspect_flag(self):
+        self.assertEqual(plugin._parse_args(""), ("image", []))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

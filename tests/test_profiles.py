@@ -123,7 +123,8 @@ def test_totals_equal_sum_of_each_db(tmp_path):
     assert a[1] == 270, a
     assert a[2] == 130, a
     assert a[3] == 900, a
-    assert mod.io(a) == 400, a
+    assert mod.io(a) == 1300, a        # 读(270 input + 900 cache_read) + 写 130
+    assert mod.io_billed(a) == 400, a  # 旧口径（input + output）保留作对账
 
 
 def test_profile_filter_restricts_rows_and_messages(tmp_path):

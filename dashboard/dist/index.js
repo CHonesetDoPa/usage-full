@@ -26,6 +26,16 @@
     { key: "all", label: "全部" }
   ];
 
+  var THEMES = [
+    { key: "dark", label: "暗色" },
+    { key: "light", label: "亮色" }
+  ];
+  // 竖版信息密度最高；16:10 适合投到宽屏/群里横向看
+  var ASPECTS = [
+    { key: "tall", label: "竖版" },
+    { key: "16:10", label: "宽屏" }
+  ];
+
   // ---- formatting ---------------------------------------------------------
 
   function int(v) {
@@ -109,6 +119,13 @@
     var imgUrl = imgState[0], setImgUrl = imgState[1];
     var imgBusyState = useState(false);
     var imgBusy = imgBusyState[0], setImgBusy = imgBusyState[1];
+    // 出图设置：服务端 /image 支持 theme/aspect，前端把选择透传过去
+    var imgThemeState = useState("dark");
+    var imgTheme = imgThemeState[0], setImgTheme = imgThemeState[1];
+    var imgAspectState = useState("tall");
+    var imgAspect = imgAspectState[0], setImgAspect = imgAspectState[1];
+    var menuState = useState(false);
+    var menuOpen = menuState[0], setMenuOpen = menuState[1];
 
     var load = useCallback(function (key) {
       setBusy(true);
@@ -126,17 +143,30 @@
 
     useEffect(function () { load(windowKey); }, [windowKey, load]);
 
+    // 初次拿到报表时对齐「上次选过的出图设置」（/usagedetails 用的是同一份记忆）
+    useEffect(function () {
+      if (!data || !data.settings) return;
+      if (data.settings.theme) setImgTheme(data.settings.theme);
+      if (data.settings.aspect) setImgAspect(data.settings.aspect);
+    }, [data]);
+
     // PNG report: fetched with the host's auth helper, then shown as a blob URL.
     useEffect(function () {
       if (!imgUrl) return;
       return function () { URL.revokeObjectURL(imgUrl); };
     }, [imgUrl]);
 
-    var showImage = function () {
+    // themeArg/aspectArg 让「刚点的那个选项」立刻生效，不用等 state 更新完再点第二次
+    var showImage = function (themeArg, aspectArg) {
       if (imgBusy) return;
+      var useTheme = themeArg || imgTheme;
+      var useAspect = aspectArg || imgAspect;
       setImgBusy(true);
       setError("");
-      SDK.authedFetch(API + "/image?window=" + encodeURIComponent(windowKey))
+      var qs = "/image?window=" + encodeURIComponent(windowKey) +
+        "&theme=" + encodeURIComponent(useTheme) +
+        "&aspect=" + encodeURIComponent(useAspect);
+      SDK.authedFetch(API + qs)
         .then(function (res) {
           if (!res.ok) throw new Error("HTTP " + res.status);
           return res.blob();
@@ -147,6 +177,11 @@
             return URL.createObjectURL(blob);
           });
           setImgBusy(false);
+          setMenuOpen(false);
+          setTimeout(function () {
+            var shot = document.querySelector(".ud-shot");
+            if (shot && shot.scrollIntoView) shot.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }, 60);
         })
         .catch(function (e) {
           setError("出图失败：" + String(e && e.message ? e.message : e));
@@ -181,8 +216,39 @@
         })),
         h("button", { className: "ud-btn", onClick: function () { load(windowKey); }, disabled: busy },
           busy ? "刷新中…" : "刷新"),
-        h("button", { className: "ud-btn", onClick: showImage, disabled: imgBusy },
-          imgBusy ? "出图中…" : "出图")));
+        // 出图 + 出图设置合成一个按钮：点开是二级菜单，选配色/版式，再点「生成图片」
+        h("div", { className: "ud-menu" },
+          h("button", {
+            className: cls("ud-btn", menuOpen && "active"),
+            onClick: function () { setMenuOpen(function (v) { return !v; }); },
+            disabled: imgBusy,
+            title: "出图设置"
+          }, imgBusy ? "出图中…" : "出图 ▾"),
+          menuOpen ? h("div", {
+            className: "ud-menu-backdrop",
+            onClick: function () { setMenuOpen(false); }
+          }) : null,
+          menuOpen ? h("div", { className: "ud-menu-panel" },
+            h("div", { className: "ud-menu-label" }, "配色"),
+            h("div", { className: "ud-menu-row" }, THEMES.map(function (t) {
+              return h("button", {
+                key: t.key,
+                className: cls("ud-pill", imgTheme === t.key && "active"),
+                onClick: function () { setImgTheme(t.key); }
+              }, t.label);
+            })),
+            h("div", { className: "ud-menu-label" }, "版式"),
+            h("div", { className: "ud-menu-row" }, ASPECTS.map(function (a) {
+              return h("button", {
+                key: a.key,
+                className: cls("ud-pill", imgAspect === a.key && "active"),
+                onClick: function () { setImgAspect(a.key); }
+              }, a.label);
+            })),
+            h("button", {
+              className: "ud-btn ud-menu-go",
+              onClick: function () { setMenuOpen(false); showImage(); }
+            }, "生成图片")) : null)));
 
     if (error) {
       return h("div", { className: "ud-page" }, header,
@@ -294,6 +360,16 @@
       return { name: x.name, count: int(x.count), chars: int(x.chars), share: pct(x.share) };
     });
 
+    var skills = data.skills || { rows: [] };
+    var skillRows = (skills.rows || []).map(function (x) {
+      var tok = int(x.tok);
+      var hasChars = int(x.chars) > 0;
+      return {
+        name: x.name, view: int(x.view), edit: int(x.edit), tok: tok,
+        tokTxt: hasChars ? (tok >= 1000 ? (tok / 1000).toFixed(1) + "k" : String(tok)) : "—"
+      };
+    });
+
     var cum = data.cumulative || {};
 
     return h("div", { className: "ud-page" },
@@ -350,6 +426,21 @@
           })),
 
         h(Panel, { title: "会话画像", hint: "一口气烧多深" }, snapshot),
+
+        skillRows.length ? h(Panel, {
+          title: "技能调用频次",
+          hint: int(skills.skills) + " 个技能 · 加载 " + int(skills.views) + " · 改动 " + int(skills.edits) +
+            " · 体量 ≈" + (int(skills.tok) >= 1000 ? (int(skills.tok) / 1000).toFixed(1) + "k" : int(skills.tok)) + " tok"
+        },
+          h(Table, {
+            columns: [
+              { label: "技能", key: "name" },
+              { label: "加载", key: "view", right: true },
+              { label: "改动", key: "edit", right: true },
+              { label: "体量", key: "tokTxt", right: true }
+            ],
+            rows: skillRows
+          })) : null,
 
         toolRows.length ? h(Panel, {
           title: "工具结果体量", hint: "合计 " + int(tools.total_chars) + " 字符 · tool 占 " + pct(tools.tool_share)

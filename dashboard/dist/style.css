@@ -18,7 +18,7 @@
 
 /* ---------- hero ---------- */
 .ud-hero {
-  position: relative; overflow: hidden; display: flex; align-items: flex-end;
+  position: relative; overflow: visible; display: flex; align-items: flex-end;
   justify-content: space-between; gap: 1rem 1.4rem; flex-wrap: wrap;
   border: 1px solid var(--color-border);
   background:
@@ -58,6 +58,25 @@
   background: color-mix(in srgb, var(--color-primary) 16%, transparent);
 }
 .ud-btn:disabled { opacity: .55; cursor: default; }
+
+/* ---------- 出图二级菜单（出图 + 设置合成一个按钮） ---------- */
+.ud-menu { position: relative; display: inline-flex; }
+.ud-menu-backdrop { position: fixed; inset: 0; z-index: 40; cursor: default; }
+.ud-menu-panel {
+  position: absolute; top: calc(100% + .35rem); right: 0; z-index: 41;
+  display: flex; flex-direction: column; gap: .4rem;
+  min-width: 12.5rem; padding: .6rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+}
+.ud-menu-label {
+  font-size: .73rem; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--color-muted-foreground);
+}
+.ud-menu-row { display: flex; gap: .3rem; flex-wrap: wrap; }
+.ud-menu-go { margin-top: .15rem; justify-content: center; text-align: center; }
 
 /* ---------- stat cards ---------- */
 .ud-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: .7rem; }
@@ -214,6 +233,12 @@
   .ud-hero p { font-size: .87rem; margin-top: .4rem; }
   .ud-controls { width: 100%; justify-content: flex-start; gap: .4rem; }
   .ud-pills { gap: .28rem; }
+  /* 手机上按钮会 wrap 到行首：panel 再按 right:0 对齐就会向左溢出屏幕，改成 left:0 向右展开 */
+  .ud-menu-panel {
+    left: 0; right: auto;
+    min-width: min(15rem, calc(100vw - 2.6rem));
+    max-width: calc(100vw - 2.6rem);
+  }
   .ud-pill, .ud-btn { min-height: 34px; padding: .5rem .68rem; font-size: .8rem; }
 
   .ud-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }

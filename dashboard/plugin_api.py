@@ -38,6 +38,7 @@ def _default_script() -> Path:
 
 SCRIPT = Path(os.environ.get("USAGE_FULL_SCRIPT") or _default_script())
 CACHE_DIR = _HOME / "cache" / "usage-dashboard"
+STATE_DIR = _HOME / "state"
 
 REPORT_TTL = 45.0          # seconds — the panel polls no faster than this
 IMAGE_TTL = 180.0
@@ -129,6 +130,30 @@ def _rows_for(mod: Any, profile: Optional[str]) -> list:
         raise HTTPException(status_code=404, detail=f"未找到 profile {profile!r}")
 
 
+def _skills_block(mod: Any, lo: float, hi: float) -> dict[str, Any]:
+    """技能调用频次：数据在 usage-full 自己的账本里（state/tool_calls.sqlite），不是 state.db。
+
+    面板与 /usagedetails 文本共用 mod.skill_calls() 这一份聚合，避免两边口径漂移。
+    与模型调用量无关：窗口里没有模型记录（比如刚跨零点）也照样返回技能数据。
+    """
+    try:
+        sk = mod.skill_calls(lo, hi)
+        return {
+            "ok": bool(sk.get("ok")),
+            "skills": sk.get("skills", 0),
+            "views": sk.get("views", 0),
+            "edits": sk.get("edits", 0),
+            "tok": sk.get("tok", 0),
+            "rows": sk.get("rows", []),
+            "rest": sk.get("rest", 0),
+            "rest_n": sk.get("rest_n", 0),
+            "rest_tok": sk.get("rest_tok", 0),
+        }
+    except Exception:
+        return {"ok": False, "skills": 0, "views": 0, "edits": 0, "tok": 0,
+                "rows": [], "rest": 0, "rest_n": 0, "rest_tok": 0}
+
+
 def _build_report(kind: str, date: Optional[str], limit: int, profile: Optional[str]) -> dict[str, Any]:
     mod = _load()
     profile = _check_profile(mod, profile)
@@ -164,6 +189,7 @@ def _build_report(kind: str, date: Optional[str], limit: int, profile: Optional[
         for key in ("profiles", "categories", "models", "hours", "sources",
                     "sessions", "trend", "tools", "miss_attribution"):
             report[key] = []
+        report["skills"] = _skills_block(mod, lo, hi)
         report["cache"] = {}
         report["session_stats"] = {}
         report["cumulative"] = {}
@@ -321,6 +347,10 @@ def _build_report(kind: str, date: Optional[str], limit: int, profile: Optional[
     else:
         report["tools"] = {"total_chars": 0, "tool_share": 0.0, "rows": []}
 
+    # 技能调用频次：数据在 usage-full 自己的账本里（state/tool_calls.sqlite），
+    # 不是 state.db —— 统一走 _skills_block，面板与文本共用同一份聚合。
+    report["skills"] = _skills_block(mod, lo, hi)
+
     T = mod.agg(rows)
     report["cumulative"] = {
         "calls": T[0], "total": burn_rows(rows), "billed": mod.io(T),
@@ -346,6 +376,32 @@ def _cached(cache: dict, key: tuple, ttl: float, producer) -> Any:
     return value
 
 
+def _read_choices() -> dict:
+    """面板打开时用它对齐「上次选的设置」，避免面板显示暗色而 /usagedetails 其实是亮色。"""
+    out = {"theme": "dark", "aspect": "tall"}
+    for key, default in (("theme", "dark"), ("aspect", "tall")):
+        try:
+            val = (STATE_DIR / f"usage_{key}.txt").read_text(encoding="utf-8").strip()
+        except OSError:
+            val = ""
+        if val:
+            out[key] = val
+    return out
+
+
+def _remember_choices(theme: str, aspect: str) -> None:
+    """把面板上选定的出图设置落盘，Telegram 的 /usagedetails 会沿用同一份。
+
+    写失败只影响「记住」这一步，绝不能连坐让出图失败。
+    """
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (STATE_DIR / "usage_theme.txt").write_text(theme, encoding="utf-8")
+        (STATE_DIR / "usage_aspect.txt").write_text(aspect, encoding="utf-8")
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------- routes
 
 @router.get("/report")
@@ -359,33 +415,37 @@ def report(window: str = Query("today", description="today|7d|30d|all"),
     kind, d = _parse_window(window, date)
     key = ("report", kind, d, limit, (only or "").lower())
     payload = _cached(_report_cache, key, REPORT_TTL, lambda: _build_report(kind, d, limit, only))
-    return JSONResponse(payload)
+    return JSONResponse({**payload, "settings": _read_choices()})
 
 
 @router.get("/image")
 def image(window: str = Query("today"), date: Optional[str] = Query(None),
           limit: int = Query(5, ge=1, le=50), only: Optional[str] = Query(None),
-          aspect: str = Query("tall")) -> FileResponse:
+          aspect: str = Query("tall"), theme: str = Query("dark")) -> FileResponse:
     kind, d = _parse_window(window, date)
     if aspect not in ("tall", "16:9", "16:10"):
         raise HTTPException(status_code=400, detail="aspect 只支持 tall / 16:9 / 16:10")
-    key = ("image", kind, d, limit, (only or "").lower(), aspect)
+    if theme not in ("dark", "light"):
+        raise HTTPException(status_code=400, detail="theme 只支持 dark / light")
+    key = ("image", kind, d, limit, (only or "").lower(), aspect, theme)
 
     def produce() -> Path:
         mod = _load()
         prof = _check_profile(mod, only)
         ns = _args(kind, d, limit, prof)
         ns.aspect = aspect
+        ns.theme = theme
         rows = _rows_for(mod, prof)
         slug = "all" if kind == "all" else (d or (kind if kind != "today" else time.strftime("%Y-%m-%d")))
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        path = CACHE_DIR / f"usage-{slug}-{aspect.replace(':', 'x')}-{time.strftime('%H%M%S')}.png"
+        path = CACHE_DIR / f"usage-{slug}-{aspect.replace(':', 'x')}-{theme}-{time.strftime('%H%M%S')}.png"
         try:
             mod.render_image(rows, rows, ns, str(path))
         except SystemExit:
             raise HTTPException(status_code=404, detail=f"未找到 profile {only!r}")
         if not path.is_file():
             raise HTTPException(status_code=500, detail="PNG 渲染失败")
+        _remember_choices(theme, aspect)
         return path
 
     path = _cached(_image_cache, key, IMAGE_TTL, produce)

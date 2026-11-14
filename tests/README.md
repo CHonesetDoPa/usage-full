@@ -6,6 +6,23 @@
 /opt/hermes/.venv/bin/python /opt/data/plugins/usage-full/tests/test_busy_path.py
 ```
 
+`test_dashboard_api.py` —— dashboard 面板（`dashboard/plugin_api.py`）自检，同样离线只读：
+
+```bash
+/opt/hermes/.venv/bin/python /opt/data/plugins/usage-full/tests/test_dashboard_api.py
+```
+
+它钉住的是「面板与命令不能各算各的账」：面板后端必须读 `/opt/data/scripts/usage_full.py`
+**同一个文件**；各维度聚合要能对上总数（类别调用之和 = 总调用数、占比合计 ≈ 100%）；
+时段 ≤ 24、趋势 7 点、Top 会话降序；PNG 真出图；非法 window/date/profile 报 4xx 而不是栈。
+
+口径（2026-11-06 CH 定，面板 / 命令 / PNG 全部已切换）：
+
+- 总 tokens = 读（缓存读 + 未命中输入）+ 写（输出）→ `totals.total` / `totals.burn`
+- 非缓存 = 输入 + 输出 → `totals.billed`（缓存读不计，只有真实总量的个位数百分比）
+- 自检断言 `total == prompt + output`、`prompt == input + cache_read`、
+  `billed == input + output`、趋势末点 == 当日总量，防止哪天有人把口径悄悄改回去
+
 `✅ 全部通过` = 退出码 0。任何一项 FAIL 都意味着**发 `/usagedetails` 会打断当前轮次，或报表少掉实时块**。
 
 它钉住的是四个曾经真踩过的坑（改动 `__init__.py` 后务必重跑）：

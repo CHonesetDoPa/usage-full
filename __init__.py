@@ -45,11 +45,15 @@ _HELP = (
     "  （默认）           PNG 图片报表\n"
     "  image / png        PNG 图片报表\n"
     "  plain / text       纯文本，走网关适配器\n"
+    "  light / 亮色       亮色配色（会记住，之后不带也沿用）\n"
+    "  dark  / 暗色       暗色配色（默认；同样会记住）\n"
     "  all                累计全量（全部记账窗口）\n"
     "  days N / 天 N / d N 最近 N 天（含今天）\n"
     "  limit N / top N    Top 列表长度（默认 5）\n"
     "  date YYYY-MM-DD    指定某一天（GMT+8）\n"
     "  profile NAME       只看一个 profile（默认汇总全部）\n"
+    "  wide / 宽屏        宽屏 PNG（默认 16:10 → 2560×1600，双栏）\n"
+    "  16:9               宽屏 PNG（2560×1440，更扁）\n"
     "  裸数字 N           等价于 days N"
 )
 
@@ -156,7 +160,52 @@ def _run_report(extra_args: list, live_block: str = "") -> str:
 # ── 参数 ────────────────────────────────────────────────────────────────────
 
 # 这些 flag 需要一个值；其余 ``--xxx`` 原样透传。
-_VALUE_FLAGS = {"--date", "--days", "--limit", "--profile"}
+_THEME_FILE = os.path.join(HERMES_HOME, "state", "usage_theme.txt")
+
+
+def _remembered_theme() -> str:
+    """上次用过的配色；读不到就返回空串（= 用脚本默认的 dark）。"""
+    try:
+        with open(_THEME_FILE, "r", encoding="utf-8") as f:
+            val = f.read().strip().lower()
+    except OSError:
+        return ""
+    return val if val in ("dark", "light") else ""
+
+
+def _remember_theme(theme: str) -> None:
+    """把配色选择落盘；失败只记日志，绝不影响这次报表投递。"""
+    try:
+        os.makedirs(os.path.dirname(_THEME_FILE), exist_ok=True)
+        with open(_THEME_FILE, "w", encoding="utf-8") as f:
+            f.write(theme)
+    except OSError as exc:
+        logger.warning("usagedetails: 主题记忆写入失败：%s", exc)
+
+
+_ASPECT_FILE = os.path.join(HERMES_HOME, "state", "usage_aspect.txt")
+
+
+def _remember_aspect(aspect: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(_ASPECT_FILE), exist_ok=True)
+        with open(_ASPECT_FILE, "w", encoding="utf-8") as f:
+            f.write(aspect)
+    except OSError as exc:
+        logger.warning("usagedetails: 版式记忆写入失败：%s", exc)
+
+
+def _remembered_aspect() -> str:
+    """面板上选过的版式；空串 = 用脚本默认的 tall。"""
+    try:
+        with open(_ASPECT_FILE, "r", encoding="utf-8") as f:
+            val = f.read().strip()
+    except OSError:
+        return ""
+    return val if val in ("tall", "16:9", "16:10") else ""
+
+
+_VALUE_FLAGS = {"--date", "--days", "--limit", "--profile", "--theme"}
 
 
 def _parse_args(raw: str) -> tuple:
@@ -185,6 +234,15 @@ def _parse_args(raw: str) -> tuple:
         elif tok in ("profile",) and nxt:
             script_args += ["--profile", nxt]
             i += 1
+        elif tok in ("light", "亮色", "浅色", "亮"):
+            script_args += ["--theme", "light"]
+        elif tok in ("dark", "暗色", "深色", "暗"):
+            script_args += ["--theme", "dark"]
+        elif tok in ("wide", "宽屏", "16:10", "1610"):
+            # wide 默认 = 16:10（2560×1600），观感比 16:9 松一档
+            script_args += ["--aspect", "16:10"]
+        elif tok in ("16:9", "169"):
+            script_args += ["--aspect", "16:9"]
         elif tok.isdigit():
             script_args += ["--days", tok]
         elif tok in _VALUE_FLAGS and nxt:
@@ -212,9 +270,16 @@ def _message_thread_payload(chat_id: str, thread_id: str) -> dict:
 
 # ── handler ─────────────────────────────────────────────────────────────────
 
-def _send_photo(token: str, chat_id: str, thread_id: str, path: str) -> tuple:
-    """Upload one PNG through Telegram sendPhoto; return (ok, detail)."""
+def _send_image(token: str, chat_id: str, thread_id: str, path: str, as_document: bool = True) -> tuple:
+    """Upload one PNG through Telegram; return (ok, detail).
+
+    ``as_document=True`` 走 sendDocument（Telegram 不再二次压缩，能看到 2200px 原图细节，
+    但聊天里只有文件条目、没有内嵌预览）；``False`` 走 sendPhoto（有预览，会被压到 1280 宽）。
+    2026-11-11 CH 定：**默认 photo**，document 留作 photo 失败时的兜底通道。
+    """
     import mimetypes
+    field = "document" if as_document else "photo"
+    endpoint = "sendDocument" if as_document else "sendPhoto"
     boundary = "----HermesUsage" + uuid.uuid4().hex
     filename = os.path.basename(path)
     with open(path, "rb") as f:
@@ -227,11 +292,11 @@ def _send_photo(token: str, chat_id: str, thread_id: str, path: str) -> tuple:
                        str(value).encode(), b"\r\n"])
     mime = mimetypes.guess_type(filename)[0] or "image/png"
     chunks.extend([f"--{boundary}\r\n".encode(),
-                   f'Content-Disposition: form-data; name="photo"; filename="{filename}"\r\n'.encode(),
+                   f'Content-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'.encode(),
                    f"Content-Type: {mime}\r\n\r\n".encode(), image_bytes, b"\r\n",
                    f"--{boundary}--\r\n".encode()])
     req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendPhoto",
+        f"https://api.telegram.org/bot{token}/{endpoint}",
         data=b"".join(chunks),
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         method="POST",
@@ -265,6 +330,26 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
             return _run_report(script_args, live_block)
 
         if mode == "image":
+            explicit_theme = None
+            for _i, _tok in enumerate(script_args[:-1]):
+                if _tok == "--theme":
+                    explicit_theme = script_args[_i + 1]
+            if explicit_theme:
+                _remember_theme(explicit_theme)
+            else:
+                remembered = _remembered_theme()
+                if remembered:
+                    script_args = [*script_args, "--theme", remembered]
+            explicit_aspect = None
+            for _i, _tok in enumerate(script_args[:-1]):
+                if _tok == "--aspect":
+                    explicit_aspect = script_args[_i + 1]
+            if explicit_aspect:
+                _remember_aspect(explicit_aspect)
+            if not any(_tok == "--aspect" for _tok in script_args):
+                remembered_aspect = _remembered_aspect()
+                if remembered_aspect:
+                    script_args = [*script_args, "--aspect", remembered_aspect]
             plain = _run_report(script_args, live_block)
             if plain.startswith("usagedetails:"):
                 return plain
@@ -281,11 +366,15 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
             if not token:
                 logger.warning("usagedetails: TELEGRAM_BOT_TOKEN 缺失，回落纯文本")
                 return plain
-            ok, detail = _send_photo(token, chat_id, thread_id, generated)
+            # 默认发内嵌预览（sendPhoto）；失败再退回原始文件（sendDocument，不压缩）
+            ok, detail = _send_image(token, chat_id, thread_id, generated, as_document=False)
+            if not ok:
+                logger.warning("usagedetails: sendPhoto 失败，回落 sendDocument：%s", detail)
+                ok, detail = _send_image(token, chat_id, thread_id, generated, as_document=True)
             if ok:
                 logger.debug("usagedetails: PNG 已发送 chat=%s thread=%s", chat_id, thread_id or "-")
                 return None
-            logger.warning("usagedetails: sendPhoto 失败，回落纯文本：%s", detail)
+            logger.warning("usagedetails: 图片上传两次都失败，回落纯文本：%s", detail)
             return plain
 
     except Exception as exc:
@@ -453,3 +542,13 @@ def register(ctx) -> None:
     )
     _ensure_command_def()
     ctx.register_hook("pre_gateway_dispatch", _pre_gateway_dispatch)
+    # 技能调用记账：自己存一份，不依赖 HUSK（见 tool_notes.py 顶部说明）。
+    # 首次注册时把 HUSK 里已有的行并进来，避免换账本归零。
+    try:
+        from . import tool_notes
+        copied = tool_notes.seed_from_husk()
+        if copied:
+            logger.info("usagedetails: 从 HUSK 导入 %d 条技能调用记录", copied)
+        ctx.register_hook("post_tool_call", tool_notes.post_tool_call)
+    except Exception:
+        logger.warning("usagedetails: 技能调用记账注册失败（报表会退回 HUSK 数据源）", exc_info=True)
