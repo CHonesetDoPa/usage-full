@@ -12,7 +12,11 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image
 
-SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "usage_full.py"
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = PLUGIN_ROOT / "scripts" / "usage_full.py"
+if not SCRIPT.is_file():  # 旧装法：脚本在 $HERMES_HOME/scripts
+    import os
+    SCRIPT = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "scripts" / "usage_full.py"
 PLUGIN = Path(__file__).resolve().parents[1] / "__init__.py"
 
 def load_module(name, path):

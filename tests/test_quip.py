@@ -1,11 +1,14 @@
 """页脚问候：问候池里的 ✨ ✦ emoji 在 NotoSansSC 里没有字形，会画成豆腐块。"""
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_dimensions import _args, _fixture, _load  # noqa: E402
 
-POOL = Path("/opt/data/hooks/greeting-random/greetings.txt")
+# 默认打仓库自带的示例池；想打自己的问候池就设 USAGE_DETAILS_GREETINGS
+POOL = Path(os.environ.get("USAGE_DETAILS_GREETINGS")
+            or Path(__file__).resolve().parents[1] / "local.example" / "quips.txt")
 
 
 def test_quip_is_png_safe(tmp_path):

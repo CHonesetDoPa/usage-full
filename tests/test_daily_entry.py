@@ -10,8 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[1]
 DAILY_SCRIPT = ROOT / "scripts" / "token_daily_send.py"
+if not DAILY_SCRIPT.is_file():  # 每日推送是私人自动化，公开仓里没有这个脚本
+    import pytest
+    pytest.skip("每日推送脚本不在本仓库，跳过", allow_module_level=True)
 PLUGIN_SCRIPT = Path(__file__).resolve().parents[1] / "__init__.py"
 
 

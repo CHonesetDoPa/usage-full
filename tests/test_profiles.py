@@ -11,8 +11,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
-SCRIPT = REPO / "scripts" / "usage_full.py"
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = PLUGIN_ROOT / "scripts" / "usage_full.py"
+if not SCRIPT.is_file():  # 旧装法：脚本在 $HERMES_HOME/scripts
+    SCRIPT = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "scripts" / "usage_full.py"
 
 USAGE_DDL = """
 CREATE TABLE session_model_usage (
