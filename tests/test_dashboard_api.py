@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dashboard panel (dashboard/plugin_api.py) self-check — offline, read-only, no network.
 
-    /opt/hermes/.venv/bin/python /opt/data/plugins/usage-full/tests/test_dashboard_api.py
+    python tests/test_dashboard_api.py
 
 Pins the invariants that would make the panel silently lie:
   1. the panel and /usagedetails read the SAME script file (drift = two different bills);

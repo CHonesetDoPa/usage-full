@@ -5,6 +5,9 @@ import os
 import time
 from pathlib import Path
 
+# 测试会把自己的 HERMES_HOME 换成 tmp 夹具，所以要在这里先把真实值记下来
+REAL_HERMES_HOME = os.environ.get("HERMES_HOME")
+
 from test_dimensions import _fixture, _load  # noqa: E402
 
 
@@ -56,10 +59,9 @@ def test_hermes_home_script_copy_does_not_drift(tmp_path, monkeypatch):
     """旧装法那份副本如果存在，必须和仓库正本一致，否则等于两套账。"""
     mod = _load(_fixture(tmp_path))
     bundled = Path(mod.__file__).resolve()
-    home = os.environ.get("HERMES_HOME")
-    if not home:
+    if not REAL_HERMES_HOME:
         return
-    legacy = Path(home) / "scripts" / "usage_full.py"
+    legacy = Path(REAL_HERMES_HOME) / "scripts" / "usage_full.py"
     if not legacy.is_file():
         return  # 新装法没有副本，天然不会漂
     assert legacy.read_bytes() == bundled.read_bytes(), (

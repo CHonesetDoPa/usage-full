@@ -5,7 +5,7 @@
 不是自己写的替身。
 
 跑法：
-    /opt/hermes/.venv/bin/python /opt/data/plugins/usage-full/tests/test_busy_path.py
+    HERMES_REPO=/path/to/hermes python tests/test_busy_path.py
 
 覆盖四件事，任何一件坏了都意味着命令会失效或报表少一段：
   1. 命令表注入 —— `resolve_command()` 能解析 `usagedetails` / `usage-details`

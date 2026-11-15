@@ -12,16 +12,37 @@
 
 ## 安装
 
-把仓库目录放进 Hermes 的插件目录：
+一条命令（体检 + 安装 + 冒烟，非交互、可重复执行）：
+
+```bash
+git clone <仓库地址> usage-full && cd usage-full
+./install.sh
+```
+
+`install.sh` 会检查 Python ≥3.10、Pillow、CJK 字体和 `$HERMES_HOME/state.db`，软链到
+`$HERMES_HOME/plugins/usage-full`，然后跑一次报表脚本做冒烟。
+
+| 用法 | 作用 |
+| --- | --- |
+| `./install.sh` | 软链安装（跟随 git 更新） |
+| `./install.sh --copy` | 拷贝安装；再次运行会原地更新并保留 `local/` |
+| `./install.sh --check` | 只体检，不改文件 |
+| `./install.sh --json` | 单行 JSON 输出，给 agent / CI 用（退出码即结论） |
+| `./install.sh --dest DIR` | 换安装位置 |
+| `./install.sh --with-deps` | 顺手 `pip install pillow` |
+
+不想用脚本就手动来：
 
 ```bash
 git clone <仓库地址> usage-full
 ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 ```
 
-`<仓库地址>` 换成你的 Git 服务给出的 clone 地址，GitHub / Gitea / GitLab 都行；不想用 git 的话，把目录直接拷到插件目录再软链也一样。
+`<仓库地址>` 换成你的 Git 服务给出的 clone 地址，GitHub / Gitea / GitLab 都行。
 
 重启网关（或让插件热重载生效）后，私聊机器人发 `/usagedetails` 即可。
+
+> **给 agent 的版本**：[AGENTS.md](AGENTS.md) —— 同样的流程写成给自动化代理看的清单（含 JSON 输出格式、验证步骤、禁止事项）。
 
 依赖：
 
