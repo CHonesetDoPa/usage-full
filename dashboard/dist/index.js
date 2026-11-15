@@ -201,7 +201,7 @@
 
     var header = h("div", { className: "ud-hero" },
       h("div", { className: "ud-hero-main" },
-        h("div", { className: "ud-kicker" }, "Bitty 的账本"),
+        h("div", { className: "ud-kicker" }, "Token 用量"),
         h("h1", null, "🐾 Token 用量"),
         h("p", null,
           data ? data.window.label + " · " + data.window.span + " · GMT+8 · 生成于 " + data.generated_at

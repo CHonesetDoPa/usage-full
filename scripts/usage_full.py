@@ -42,7 +42,7 @@ from zoneinfo import ZoneInfo
 
 GMT8 = ZoneInfo("Asia/Shanghai")
 
-# HERMES_HOME → 脚本所在目录的上一级 → ~/.hermes
+# HERMES_HOME → 脚本所在目录的上一级（容器里 = /opt/data）→ ~/.hermes
 def _resolve_home() -> str:
     env = os.environ.get("HERMES_HOME")
     if env and os.path.exists(os.path.join(env, "state.db")):
@@ -55,12 +55,14 @@ def _resolve_home() -> str:
 
 HERE = _resolve_home()
 DB = os.path.join(HERE, "state.db")
-
+# 技能调用账本：usage-full 插件自己在 post_tool_call 里记（plugins/usage-full/tool_notes.py）。
+# 唯一数据源，不依赖 HUSK。
+TOOLCALL_DB = os.path.join(HERE, "state", "tool_calls.sqlite")
 
 # --------------------------------------------------------------------------
 # 本地个性化配置（gitignore 掉的那层）
 #
-# 仓库里只放默认值；个人标题 / 配色 / 页脚短句 / 字体放本地 JSON，不进 git，
+# 仓库里只放默认值；个人标题 / 页脚短句 / 字体放本地 JSON，不进 git，
 # 所以 `git pull` 永远不会和你的私货打架。查找顺序（先命中先用）：
 #
 #   1. USAGE_DETAILS_LOCAL 指向的文件
@@ -106,28 +108,9 @@ def _load_local() -> dict:
 
 LOCAL = _load_local()
 
-DEFAULT_THEME = {
-    "bg": "#0d1118", "panel": "#151b25", "line": "#283243",
-    "ink": "#edf2f8", "muted": "#a8b4c5", "dim": "#738198",
-    "amber": "#f4b544", "green": "#43c995", "blue": "#75a8ff",
-}
-
-
-def theme() -> dict:
-    """默认配色 + 本地 theme 覆盖（只认已知键，值非空字符串）。"""
-    th = dict(DEFAULT_THEME)
-    user = LOCAL.get("theme")
-    if isinstance(user, dict):
-        for key, val in user.items():
-            if key in th and isinstance(val, str) and val.strip():
-                th[key] = val.strip()
-    return th
-
-
 # --------------------------------------------------------------------------
-# 字体：CJK 字形覆盖是硬要求（全站中文 + 「…」「·」），这里按序找第一个存在的候选。
-# USAGE_DETAILS_FONT 或本地配置 font 可指定单个 TTF/OTF/TTC；都没有时退回 Pillow 内置
-# 位图字体（不出豆腐块，但只有 ASCII —— 中文会变成方块）。
+# 字体：CJK 字形覆盖是硬要求，按序找第一个存在的候选；USAGE_DETAILS_FONT 或本地
+# 配置 font 可指定单个 TTF/OTF/TTC；都没有时退回 Pillow 内置位图字体。
 
 _FONT_CANDIDATES = (
     os.environ.get("USAGE_DETAILS_FONT", ""),
@@ -156,6 +139,7 @@ def _font_path() -> str:
         if os.path.isfile(path):
             return path
     return ""
+
 
 PROFILE_ERRORS: list[str] = []
 
@@ -331,7 +315,7 @@ def agg(rows) -> list[int]:
 def io(a) -> int:
     """总 tokens = 读(缓存读 + 未命中输入) + 写(输出)。
 
-    口径：一次调用里真正的 prompt 是 cache_read + 未命中 input，
+    2026-11-06 CH 定的口径。一次调用里真正的 prompt 是 cache_read + 未命中 input，
     旧写法只算 input + output，把命中缓存的 context 全漏了（只剩真实量的个位数百分比）。
     """
     return a[1] + a[3] + a[2]
@@ -425,6 +409,7 @@ def load_session_meta(profile=None, home=None) -> dict:
 
 
 def by_source(rows, meta=None) -> list[tuple]:
+    """按触发方式聚合 → [(source, calls, tokens)]，tokens 走报表口径（读+写）。"""
     if meta is None:
         meta = {}
     agg_map: dict[str, list[int]] = {}
@@ -436,9 +421,174 @@ def by_source(rows, meta=None) -> list[tuple]:
         if src not in agg_map:
             agg_map[src] = [0, 0]
         agg_map[src][0] += r[1] or 0
-        agg_map[src][1] += (r[2] or 0) + (r[3] or 0)
+        agg_map[src][1] += (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
     out = [(s, v[0], v[1]) for s, v in agg_map.items()]
     out.sort(key=lambda x: -x[2])
+    return out
+
+
+def by_source_task(rows, meta=None, top: int = 8) -> list[tuple]:
+    """按「触发方式 × 类别」细分 → [(label, calls, tokens)]，降序，尾部并入「其他」。
+
+    来源维度只有 cron / telegram / oneshot 三种，单看一行主项就把其余压没了；
+    拆到类别层才看得出「谁在点火」到底点了什么。
+    """
+    if meta is None:
+        meta = {}
+    acc: dict[tuple, list[int]] = {}
+    for r in rows:
+        prof = r[11] if len(r) > 11 else "default"
+        m = meta.get((prof, r[8]))
+        src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
+        key = (str(src), str(r[7] or "main"))
+        slot = acc.setdefault(key, [0, 0])
+        slot[0] += r[1] or 0
+        slot[1] += (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
+    items = sorted(acc.items(), key=lambda kv: -kv[1][1])
+    out = [(f"{s}·{t}", v[0], v[1]) for (s, t), v in items[:top]]
+    rest = items[top:]
+    if rest:
+        out.append(("其他", sum(v[0] for _k, v in rest), sum(v[1] for _k, v in rest)))
+    return out
+
+
+def sqrt_share(v, mx) -> float:
+    """条长映射：√ 刻度。长尾维度线性条会被主项压成看不见，√ 让次项显形；数值仍标真实值。"""
+    try:
+        mx = float(mx)
+        return 100.0 * ((float(v) / mx) ** 0.5) if mx else 0.0
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def pct(v, mx, nd: int = 1) -> str:
+    """百分比文本。非零但小到会被四舍五入成 0 的，显示 <0.1%（「有量却报 0」比报告失真更误导）。"""
+    try:
+        p = 100.0 * float(v) / float(mx) if mx else 0.0
+    except (TypeError, ValueError, ZeroDivisionError):
+        p = 0.0
+    floor = 10 ** (-nd)
+    if v and 0 < p < floor / 2:
+        return f"<{floor:g}%"
+    return f"{p:.{nd}f}%"
+
+
+def big(n) -> str:
+    """1.2M / 34.5k 这类紧凑数字（图内多处复用）。"""
+    n = float(n)
+    if n >= 1_000_000_000:
+        return f"{n/1_000_000_000:.1f}B"
+    if n >= 1_000_000:
+        return f"{n/1_000_000:.1f}M"
+    if n >= 10_000:
+        return f"{n/1_000:.0f}k"
+    if n >= 1_000:
+        return f"{n/1_000:.1f}k"
+    return f"{int(n):,}"
+
+
+def day_bucket(all_rows, day_iso: str) -> list[int] | None:
+    """按 GMT+8 日界取出某一天的行并聚合成 agg；当天无记录返回 None。"""
+    rs = [r for r in all_rows if g8date(r[0]).isoformat() == day_iso]
+    return agg(rs) if rs else None
+
+
+def delta_txt(cur, prev) -> str:
+    """相对昨日的变化文本（KPI 卡脚注用）。prev=None 表示昨日没有记录。"""
+    if prev is None:
+        return "vs 昨日 无数据"
+    if not prev:
+        return "vs 昨日 从零起" if cur else "vs 昨日 持平"
+    p = (cur - prev) / prev * 100.0
+    if abs(p) < 0.5:
+        return "vs 昨日 持平"
+    return f"vs 昨日 {'↑' if p > 0 else '↓'}{abs(p):.0f}%"
+
+
+def delta_pp_txt(cur, prev) -> str:
+    """百分点差（命中率这种本身就是百分比的值，环比不能用 %）。"""
+    if prev is None:
+        return "vs 昨日 无数据"
+    dd = cur - prev
+    if abs(dd) < 0.05:
+        return "vs 昨日 持平"
+    return f"vs 昨日 {'+' if dd > 0 else ''}{dd:.1f}pp"
+
+
+def insight_segments(total, write, prev_total, avg_base, top_src, top_src_pct, top_sess_pct) -> list[str]:
+    """顶部结论的「分句」版本，交给 wrap_segs 按可用宽度折行。
+
+    字号放大后一句话塞不进一行，硬 fit 会截成「…」——那等于把结论吃掉一半。
+    """
+    seg = [f"今日 {big(total)}（读 {big(max(0, total - write))} / 写 {big(write)}）"]
+    if avg_base:
+        p = (total - avg_base) / avg_base * 100.0
+        if abs(p) < 5:
+            seg.append(f"与近 6 日均值基本持平（均值 {big(avg_base)}）")
+        else:
+            seg.append(f"比近 6 日均值{'高' if p > 0 else '低'} {abs(p):.0f}%（均值 {big(avg_base)}）")
+    elif prev_total:
+        p = (total - prev_total) / prev_total * 100.0
+        seg.append(f"比昨日{'高' if p > 0 else '低'} {abs(p):.0f}%")
+    if top_src and top_src_pct >= 1:
+        seg.append(f"主要来自 {top_src}（{top_src_pct:.1f}%）")
+    if top_sess_pct >= 1:
+        seg.append(f"最贵的单个会话占 {top_sess_pct:.1f}%")
+    return seg
+
+
+def wrap_segs(textlength, segs, max_w, sep: str = " · ") -> list[str]:
+    """按像素宽度把若干分句贪心装行（测量函数由调用方给，避免依赖全局 draw）。"""
+    lines: list[str] = []
+    cur = ""
+    for s in segs:
+        cand = s if not cur else cur + sep + s
+        if not cur or textlength(cand) <= max_w:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = s
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def insight_line(total, write, prev_total, avg_base, top_src, top_src_pct, top_sess_pct) -> str:
+    """顶部一句话结论：今天多少、比基线高还是低、主要的量在哪。
+
+    纯模板拼装，不调模型 —— 报表的读者要先拿到结论，再去数字里找证据。
+    """
+    seg = [f"今日 {big(total)}（读 {big(max(0, total - write))} / 写 {big(write)}）"]
+    if avg_base:
+        p = (total - avg_base) / avg_base * 100.0
+        if abs(p) < 5:
+            seg.append(f"与近 6 日均值基本持平（均值 {big(avg_base)}）")
+        else:
+            seg.append(f"比近 6 日均值{'高' if p > 0 else '低'} {abs(p):.0f}%（均值 {big(avg_base)}）")
+    elif prev_total:
+        p = (total - prev_total) / prev_total * 100.0
+        seg.append(f"比昨日{'高' if p > 0 else '低'} {abs(p):.0f}%")
+    if top_src and top_src_pct >= 1:
+        seg.append(f"主要来自 {top_src}（{top_src_pct:.1f}%）")
+    if top_sess_pct >= 1:
+        seg.append(f"最贵的单个会话占 {top_sess_pct:.1f}%")
+    return " · ".join(seg)
+
+
+def tool_rows(split: dict, per: int) -> list[tuple]:
+    """按 profile 摊工具明细 → [(label, 总字符, [(工具, 条数, 字符)])]。
+
+    前 per 条明列，尾巴合并成「其他 N 种」——工具种类能有二十几种，全铺会把整图拉成一根面条。
+    """
+    out = []
+    for lbl, (ts, _roles) in sorted(split.items()):
+        if not ts:
+            continue
+        head = list(ts[:per])
+        rest = ts[per:]
+        if rest:
+            head.append((f"其他 {len(rest)} 种", sum(x[1] for x in rest), sum(x[2] for x in rest)))
+        out.append((lbl, sum(x[2] for x in ts), head))
     return out
 
 
@@ -479,19 +629,21 @@ def top_sessions(rows, meta, limit=5) -> list[dict]:
     return out
 
 
-def daily_series(all_rows, days=7) -> list[tuple]:
+def daily_series(all_rows, days=7, end_day=None) -> list[tuple]:
     out = []
     if not all_rows:
-        now8 = datetime.now(GMT8).date()
+        now8 = end_day or datetime.now(GMT8).date()
         for i in range(days):
             d = now8 - timedelta(days=days - 1 - i)
             out.append((d.isoformat(), 0))
         return out
-    # group by g8 date
+    # group by g8 date（口径 = io()：缓存读也必须算进来，否则趋势柱比头部总数小一个数量级）
     byday: dict = defaultdict(int)
     for r in all_rows:
-        byday[g8date(r[0])] += (r[2] or 0) + (r[3] or 0)
-    last_day = g8date(max(r[0] for r in all_rows))
+        byday[g8date(r[0])] += (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
+    # 最后一天以调用方给的窗口末尾为准；否则 --date 看历史时，趋势柱会画到"库里最新那天"，
+    # 和头部当天的数字对不上。
+    last_day = end_day or g8date(max(r[0] for r in all_rows))
     for i in range(days):
         d = last_day - timedelta(days=days - 1 - i)
         out.append((d.isoformat(), byday.get(d, 0)))
@@ -535,20 +687,11 @@ def sid_label(sid: str) -> str:
 # --------------------------------------------------------------------------
 # 页脚短句：优先从问候池里按日期取一条（同一天稳定），取不到用内置的
 
-# 页脚短句池：优先 USAGE_DETAILS_GREETINGS，其次本地配置的 quips_file（每行一条，# 开头为注释），
-# 都没配就用下面这几条内置的。
 GREETINGS_FILE = (os.environ.get("USAGE_DETAILS_GREETINGS")
                   or str(LOCAL.get("quips_file") or "")).strip()
 TITLE = (os.environ.get("USAGE_DETAILS_TITLE")
          or str(LOCAL.get("title") or "") or "Hermes Token 用量").strip()
 SUBTITLE = str(LOCAL.get("subtitle") or "").strip()
-FOOTER_NOTE = str(LOCAL.get("footer_note") or "").strip()
-
-
-def footer_line() -> str:
-    """页脚：短句 [+ 分隔符 + 自定义落款]。"""
-    quip = daily_quip()
-    return f"{quip}   ·   {FOOTER_NOTE}" if FOOTER_NOTE else quip
 QUIPS = (
     "账本上的每个数字，都是一次真实的调用。",
     "上下文越长，读缓存越值。",
@@ -572,10 +715,8 @@ def _clean_quip(text: str) -> str:
 
 def daily_quip(day_iso: str | None = None) -> str:
     key = str(day_iso or g8date(datetime.now(GMT8).timestamp()))
-    if not GREETINGS_FILE:
-        return QUIPS[sum(map(ord, key)) % len(QUIPS)]
     try:
-        with open(os.path.expanduser(GREETINGS_FILE), encoding="utf-8") as fh:
+        with open(GREETINGS_FILE, encoding="utf-8") as fh:
             lines = [s.strip() for s in fh if s.strip() and not s.lstrip().startswith("#")]
         if lines:
             import zlib
@@ -588,6 +729,106 @@ def daily_quip(day_iso: str | None = None) -> str:
 # --------------------------------------------------------------------------
 # 纯文本渲染（Telegram 友好，无管道表格）
 # --------------------------------------------------------------------------
+
+_SKILL_SQL = (
+    "SELECT tool_name, args_key, "
+    "COUNT(DISTINCT COALESCE(NULLIF(tool_call_id,''), 'row'||id)), "
+    "SUM(CASE WHEN tool_name='skill_view' THEN chars ELSE 0 END) "
+    "FROM {table} WHERE ts>=? AND ts<? AND tool_name IN ('skill_view','skill_manage') "
+    "AND args_key IS NOT NULL AND args_key!='' GROUP BY 1,2"
+)
+
+# 字符 → token 的估算系数（中英混排的技能正文实测约 2 字符/token）。
+# 这是「体量」口径：技能正文被读进上下文占多少 token，不是账单单里那次 API 的花费。
+# 要改就改这一个常量，报表和看板都从 skill_calls() 取，不会两边漂。
+SKILL_CHARS_PER_TOKEN = 2.0
+
+
+def skill_tok(chars: int) -> int:
+    return int(round((chars or 0) / SKILL_CHARS_PER_TOKEN))
+
+
+def ktok(n: int) -> str:
+    """PNG 里的体量缩写：1,190 → 1.2k（卡内行宽有限，单位由卡头给）。"""
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(n)
+
+
+def _read_skill_rows(path: str, table: str, lo: float, hi: float):
+    if not os.path.isfile(path):
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        return conn.execute(_SKILL_SQL.format(table=table), (lo, hi)).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def skill_calls(lo: float, hi: float, top: int = 8) -> dict:
+    """技能调用频次（唯一数据源：usage-full 自己的账本）。
+
+    ``skill_view`` = 加载某个技能，``skill_manage`` = 改动它。账本由插件的
+    ``post_tool_call`` 钩子写（``plugins/usage-full/tool_notes.py``），一次调用一行。
+    不再回落 HUSK：那本账本来就不提供技能名，留着分支只会掩盖「钩子没注册」这种真问题。
+    读库 mode=ro，不锁。
+    """
+    out = {"rows": [], "views": 0, "edits": 0, "skills": 0, "tok": 0,
+           "db": TOOLCALL_DB, "source": "self", "ok": False}
+    rows = _read_skill_rows(TOOLCALL_DB, "tool_calls", lo, hi)
+    if rows is None:
+        return out
+    out["ok"] = True
+    if not rows:
+        return out
+    per: dict[str, dict] = {}
+    for tool, key, n, chars in rows:
+        row = per.setdefault(key, {"name": key, "view": 0, "edit": 0, "chars": 0})
+        if tool == "skill_view":
+            row["view"] += int(n)
+            out["views"] += int(n)
+            row["chars"] += int(chars or 0)
+        else:
+            row["edit"] += int(n)
+            out["edits"] += int(n)
+    for row in per.values():
+        row["tok"] = skill_tok(row["chars"])
+    out["skills"] = len(per)
+    out["tok"] = sum(r["tok"] for r in per.values())
+    ordered = sorted(per.values(), key=lambda r: (-(r["view"] + r["edit"]), r["name"]))
+    out["rows"] = ordered[:top]
+    out["rest"] = max(0, len(ordered) - top)
+    out["rest_n"] = sum(r["view"] + r["edit"] for r in ordered[top:])
+    out["rest_tok"] = sum(r["tok"] for r in ordered[top:])
+    return out
+
+
+def skill_lines(lo: float, hi: float) -> list[str]:
+    """【技能调用频次】文本块。独立于 state.db：模型零调用时也要能显示。"""
+    sk = skill_calls(lo, hi)
+    if not sk.get("rows"):
+        return ["", "【技能调用频次】本窗口没有技能调用记录"] if sk.get("ok") else []
+    L = ["", f"【技能调用频次】{sk['skills']} 个技能 · 加载 {fmt(sk['views'])} 次 · 改动 {fmt(sk['edits'])} 次"
+             f" · 体量 ≈ {fmt(sk.get('tok', 0))} tokens"]
+    for r in sk["rows"]:
+        tokc = r.get("chars") or 0
+        L.append(f"  {r['name']:<26} 看 {r['view']:>4} · 改 {r['edit']:>3} 次 · "
+                 + (f"≈{fmt(r['tok'])} tok" if tokc else "体量 —（历史行没记字符数）"))
+    if sk.get("rest"):
+        L.append(f"  其他 {sk['rest']} 个技能合计 {fmt(sk.get('rest_n', 0))} 次"
+                 f" · ≈{fmt(sk.get('rest_tok', 0))} tok")
+    L.append("  口径：usage-details 自己的账本 · 一次调用记一行 · 体量 = 技能正文字符数 ÷ "
+             f"{SKILL_CHARS_PER_TOKEN:g}（估算，非账单）")
+    return L
+
 
 def render_plain(rows, all_rows, args) -> str:
     lo, hi, label = window(args)
@@ -617,6 +858,7 @@ def render_plain(rows, all_rows, args) -> str:
     if not day:
         L.append("")
         L.append("窗口内没有任何模型调用记录。")
+        L.extend(skill_lines(lo, hi))
         return "\n".join(L)
 
     a = agg(day)
@@ -797,6 +1039,9 @@ def render_plain(rows, all_rows, args) -> str:
             L.append(f"  {prof}: 合计 {fmt(tchars)} 字符")
             for name, n, chars in tools[:5]:
                 L.append(f"    {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符")
+    # 技能调用频次（来自 usage-full 自己的账本 state/tool_calls.sqlite）
+    L.extend(skill_lines(lo, hi))
+
     L.append("")
     L.append("【累计至今（全部记账）】")
     L.append(
@@ -809,7 +1054,7 @@ def render_plain(rows, all_rows, args) -> str:
     )
 
     L.append("")
-    L.append(f"—— {footer_line()}")
+    L.append(f"—— {daily_quip()}")
     L.append("更多窗口: /usagedetails all / days N / date YYYY-MM-DD / plain")
     return "\n".join(L)
 
@@ -818,18 +1063,46 @@ def render_plain(rows, all_rows, args) -> str:
 # PNG 仪表盘（单张图片）
 # --------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------
+# 配色主题：暗色是原来那套；亮色不是机械反色，而是逐色重调过对比度
+# （深底上的 #f4b544 挪到白底会发糊，必须换成更深的琥珀 #c07c12）
+
+THEMES = {
+    "dark": dict(
+        bg="#0d1118", panel="#151b25", line="#283243",
+        ink="#edf2f8", muted="#a8b4c5", dim="#738198",
+        amber="#f4b544", green="#43c995", blue="#75a8ff",
+        bubble="#1b2331", track="#222c3a", bar2="#7d6431", bar2b="#8b6a32",
+    ),
+    "light": dict(
+        bg="#f2f5fa", panel="#ffffff", line="#d9e0ea",
+        ink="#10151c", muted="#445065", dim="#5f6d80",
+        amber="#a1670a", green="#0a7f56", blue="#2563c9",
+        bubble="#eaf0f9", track="#e4eaf3", bar2="#dcb96e", bar2b="#c8a359",
+    ),
+}
+
+
+def theme_of(args) -> dict:
+    """取主题；未知值回落 dark（不要让一个 typo 把报表渲染成白底黑字再去 debug）。"""
+    return THEMES.get(str(getattr(args, "theme", "dark") or "dark").lower(), THEMES["dark"])
+
+
 def render_image(rows, all_rows, args, path: str) -> str:
     """Render the existing aggregates as one deterministic PNG report."""
     from PIL import Image, ImageDraw, ImageFont
 
     lo, hi, label = window(args)
     day = [r for r in rows if lo <= r[0] < hi]
-    W, M, GAP = 1600, 56, 20
-    TH = theme()
+    # 画布与字号：W 2200（够宽才能少截断、长宽比降下来 Telegram 预览才不被压窄），
+    # 字号/行距 ×1.45 —— 单纯加分辨率不会让手机上的字变大，可读性 = 字号 / 画布宽。
+    # 2026-11-11 凌晨 CH 两轮调：先「字太小」再把竖版加宽。
+    W, M, GAP = 2200, 72, 26
+    TH = theme_of(args)
     BG, PANEL, LINE = TH["bg"], TH["panel"], TH["line"]
     INK, MUTED, DIM = TH["ink"], TH["muted"], TH["dim"]
     AMBER, GREEN, BLUE = TH["amber"], TH["green"], TH["blue"]
-    font_path = _font_path()
+    font_path = _font_path()  # CJK 主字体：本地配置 / 系统字体按序找
 
     def font(size, bold=False):
         paths = [font_path]
@@ -843,9 +1116,9 @@ def render_image(rows, all_rows, args, path: str) -> str:
                 pass
         return ImageFont.load_default()
 
-    f_title, f_section = font(42, True), font(25, True)
-    f_label, f_body, f_small = font(18), font(20), font(15)
-    f_value, f_kpi = font(23, True), font(34, True)
+    f_title, f_section = font(60, True), font(36, True)
+    f_label, f_body, f_small = font(26), font(29), font(22)
+    f_value, f_kpi = font(33, True), font(49, True)
     now = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M GMT+8")
 
     def compact(n):
@@ -860,13 +1133,44 @@ def render_image(rows, all_rows, args, path: str) -> str:
         return _render_wide(rows, all_rows, args, path, day, label)
 
     if not day:
-        image = Image.new("RGB", (W, 900), BG)
+        _lo, _hi, _ = window(args)
+        _sk = skill_calls(_lo, _hi)
+        _skrows = _sk.get("rows") or []
+
+        # 技能账本独立于 state.db：模型零调用也要把它画出来，否则跨零点那张图永远只写一行「无记录」
+        H = 900 if not _skrows else 900 + 190 + 58 * len(_skrows)
+        image = Image.new("RGB", (W, H), BG)
         d = ImageDraw.Draw(image)
+
+        def _clip(txt, fnt, max_w):
+            txt = str(txt)
+            if d.textlength(txt, font=fnt) <= max_w:
+                return txt
+            while txt and d.textlength(txt + "…", font=fnt) > max_w:
+                txt = txt[:-1]
+            return (txt + "…") if txt else ""
+
         d.rounded_rectangle((M, M, W-M, 900-M), 28, fill=PANEL, outline=LINE, width=2)
         d.text((M+40, M+40), "Hermes Token 用量", font=f_title, fill=INK)
         d.text((M+42, M+112), label, font=f_body, fill=MUTED)
         d.text((M+72, M+250), "窗口内没有模型调用记录", font=f_section, fill=AMBER)
         d.text((M+72, M+305), f"生成于 {now}", font=f_body, fill=MUTED)
+        if _skrows:
+            cy = 900 - M + 30
+            d.rounded_rectangle((M, cy, W - M, H - M), 28, fill=PANEL, outline=LINE, width=1)
+            d.text((M + 34, cy + 24), "◆ 技能调用频次", font=f_section, fill=INK)
+            d.text((M + 35, cy + 74),
+                   _clip(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])}"
+                         f" · 体量 ≈{fmt(_sk.get('tok', 0))} tok", f_small, W - 2 * M - 76),
+                   font=f_small, fill=MUTED)
+            for i, r in enumerate(_skrows):
+                yy = cy + 120 + i * 58
+                d.text((M + 38, yy), _clip(r["name"], f_label, W - 2 * M - 38 - 300),
+                       font=f_label, fill=INK)
+                rt = (f"看 {r['view']} · 改 {r['edit']} · ≈{ktok(r.get('tok', 0))}"
+                  if r.get("chars") else f"看 {r['view']} · 改 {r['edit']} · 体量 —")
+                d.text((int(W - M - 38 - d.textlength(rt, font=f_small)), yy + 2), rt,
+                       font=f_small, fill=MUTED)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         image.save(path, "PNG", optimize=True)
         return path
@@ -878,47 +1182,84 @@ def render_image(rows, all_rows, args, path: str) -> str:
     models = sorted(group(day, lambda r: r[9]).items(), key=lambda kv: -io(agg(kv[1])))[:6]
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
     tops = top_sessions(day, meta_all, limit=min(args.limit, 5))
-    sources = by_source(day, meta_all)[:6]
+    src_tot = by_source(day, meta_all)
+    sources = by_source_task(day, meta_all, top=8)
     stats = session_stats(day, meta_all)
-    series = daily_series(all_rows, days=7)
+    series = daily_series(all_rows, days=7, end_day=g8date(day[0][0]))
     hours = {h: x for h, x in by_hour(day)}
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     split = load_messages_per_profile(lo_m, hi_m)
     if getattr(args, "profile", None):
         keep = {lbl for lbl, _ in discover_dbs(profile=args.profile)}
         split = {k: v for k, v in split.items() if k in keep}
-    split_rows = [(lbl, sum(x[2] for x in ts), ts[:3]) for lbl, (ts, _roles) in sorted(split.items()) if ts]
+    _nprof = sum(1 for _lbl, (ts, _r) in split.items() if ts) or 1
+    # 只有一派在说话时多摊几条（4 条 + 其他合并，正好和左卡 Top 5 同节奏）；多 profile 才平均分前 3
+    _per_tool = 3 if _nprof > 1 else 4
+    split_rows = tool_rows(split, _per_tool)
+    # 昨日与近 6 日基线：KPI 环比和顶部结论句都要用（口径 = io()，与头部总数同源）
+    _today_iso = g8date(day[0][0]).isoformat()
+    _yest = day_bucket(all_rows, (g8date(day[0][0]) - timedelta(days=1)).isoformat())
+    _base_vals = []
+    for _i in range(1, 7):
+        _b = day_bucket(all_rows, (g8date(day[0][0]) - timedelta(days=_i)).isoformat())
+        if _b and io(_b):
+            _base_vals.append(io(_b))
+    _avg_base = int(sum(_base_vals) / len(_base_vals)) if _base_vals else 0
+    _ins_segs = insight_segments(
+        total, a[2],
+        io(_yest) if _yest else None,
+        _avg_base,
+        sources[0][0] if sources else "",
+        share(sources[0][2], total) if sources else 0.0,
+        share(tops[0]["total"], total) if tops else 0.0,
+    )
+    _dm = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    _ins_lines = wrap_segs(lambda t: _dm.textlength(t, font=f_body), _ins_segs, W - 2 * M - 100)
+    _ins_h = 34 + 40 * len(_ins_lines)
     tools, roles = load_messages(lo_m, hi_m, profile=getattr(args, "profile", None))
     tools = tools[:5]
 
     colw = (W - 2 * M - GAP) // 2
     x1, x2 = M, M + colw + GAP
-    y0, yk, kpi_h = 50, 145, 150
-    trend_h = 252
-    yt = yk + kpi_h + 20
-    y2 = yt + trend_h + 20
-    row2_h = max(180, 118 + 44 * max(len(tasks), len(sources)))
-    y3 = y2 + row2_h + 20
-    tool_h = 100 + sum(40 + 26 * len(ts) + 10 for _l, _c, ts in split_rows) if split_rows else 150 + 48 * len(tools)
-    lower_h = max(96 + 52 * len(tops) + 16, tool_h)
-    y4 = y3 + lower_h + 20
-    model_h = 150 + 44 * len(models)
-    y5 = y4 + model_h + 20
-    hour_h = 300
-    y6 = y5 + hour_h + 20
-    life_h = 214
-    H = y6 + life_h + 40
+    y0 = 56
+    yk = y0 + 120 + _ins_h + 44
+    kpi_h = 232
+    trend_h = 360
+    yt = yk + kpi_h + 26
+    y2 = yt + trend_h + 26
+    row2_h = max(260, 196 + 75 * max(len(tasks), len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
+    y3 = y2 + row2_h + 26
+    tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
+    lower_h = max(126 + 75 * len(tops) + 22, tool_h)
+    y4 = y3 + lower_h + 26
+    model_h = 200 + 62 * len(models)
+    ym = y4 + model_h + 26
+    miss_h = 156 + 78 * len(misses) + 34
+    # ── 归因左、技能右，同一行（归因常只有 2-4 条，右半本来大片留白）──────
+    _sk = skill_calls(lo, hi, top=6)
+    _sk_rows = _sk.get("rows") or []
+    sk_h = 150 + 58 * max(1, len(_sk_rows)) + 30
+    miss_row_h = max(miss_h, sk_h)
+    _gap = 26
+    _mw = int((W - 2 * M - _gap) * 0.60)
+    _sw = W - 2 * M - _gap - _mw
+    _sx = M + _mw + _gap
+    y5 = ym + miss_row_h + 26
+    hour_h = 410
+    y6 = y5 + hour_h + 26
+    life_h = 286
+    H = y6 + life_h + 46
     image = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(image)
 
     def card(x, y, w, h, title, sub=""):
-        d.rounded_rectangle((x, y, x + w, y + h), 20, fill=PANEL, outline=LINE, width=1)
-        d.text((x + 26, y + 18), "◆ " + title, font=f_section, fill=INK)
+        d.rounded_rectangle((x, y, x + w, y + h), 28, fill=PANEL, outline=LINE, width=1)
+        d.text((x + 34, y + 24), "◆ " + title, font=f_section, fill=INK)
         if sub:
-            d.text((x + 27, y + 55), sub, font=f_small, fill=MUTED)
+            d.text((x + 35, y + 74), sub, font=f_small, fill=MUTED)
 
     def bar(x, y, w, h, pct, color):
-        d.rounded_rectangle((x, y, x + w, y + h), h // 2, fill="#222c3a")
+        d.rounded_rectangle((x, y, x + w, y + h), h // 2, fill=TH["track"])
         fw = max(0, min(w, int(w * max(0, min(100, pct)) / 100)))
         if fw:
             d.rounded_rectangle((x, y, x + fw, y + h), h // 2, fill=color)
@@ -935,30 +1276,41 @@ def render_image(rows, all_rows, args, path: str) -> str:
             txt = txt[:-1]
         return (txt + "…") if txt else ""
 
-    d.rounded_rectangle((M, y0 + 6, M + 10, y0 + 86), 5, fill=AMBER)
-    d.text((M + 28, y0), f"{TITLE} · /usagedetails", font=f_title, fill=INK)
+    d.rounded_rectangle((M, y0 + 8, M + 14, y0 + 112), 7, fill=AMBER)
+    d.text((M + 40, y0), f"{TITLE} · /usagedetails", font=f_title, fill=INK)
     _dbs = discover_dbs(profile=getattr(args, "profile", None))
-    d.text((M + 30, y0 + 58), fit(f"{label}   ·   GMT+8   ·   管线 {len(_dbs)} 个 profile", f_body, 620),
+    d.text((M + 42, y0 + 80), fit(f"{label}   ·   GMT+8   ·   管线 {len(_dbs)} 个 profile", f_body, 860),
            font=f_body, fill=MUTED)
     _srcnames = " + ".join(lbl for lbl, _ in _dbs)
-    rtext(f"数据源 {_srcnames}   ·   生成于 {now.split(' ')[1]}", W - M - 4, y0 + 58, f_body, DIM)
+    rtext(f"数据源 {_srcnames}   ·   生成于 {now.split(' ')[1]}", W - M - 4, y0 + 80, f_body, DIM)
+
+    # ── 一句话结论（先给结论，再给数字；按宽度自动折行，不截断）──────────────
+    d.rounded_rectangle((M, y0 + 120, W - M, y0 + 120 + _ins_h), 20, fill=TH["bubble"], outline=LINE, width=1)
+    d.rounded_rectangle((M + 22, y0 + 120 + _ins_h // 2 - 16, M + 30, y0 + 120 + _ins_h // 2 + 16), 4, fill=AMBER)
+    for _i, _ln in enumerate(_ins_lines):
+        d.text((M + 50, y0 + 136 + _i * 40), _ln, font=f_body, fill=INK)
 
     kpis = [
-        ("总 tokens", fmt(total), AMBER),
-        ("模型调用", fmt(a[0]), BLUE),
-        ("缓存命中率", f"{hit(a[3], a[1]):.1f}%", GREEN),
-        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK),
-        ("思考 tokens", f"{compact(a[5])} · {share(a[5], a[2]):.0f}%", BLUE),
+        ("总 tokens", fmt(total), AMBER, delta_txt(total, io(_yest) if _yest else None)),
+        ("模型调用", fmt(a[0]), BLUE, delta_txt(a[0], _yest[0] if _yest else None)),
+        ("缓存命中率", f"{hit(a[3], a[1]):.1f}%", GREEN,
+         delta_pp_txt(hit(a[3], a[1]), hit(_yest[3], _yest[1]) if _yest else None)),
+        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK,
+         delta_txt(a[1] + a[3] + a[2], io(_yest) if _yest else None)),
+        ("思考 tokens", f"{compact(a[5])} · {share(a[5], a[2]):.0f}%", BLUE,
+         delta_txt(a[5], _yest[5] if _yest else None)),
     ]
-    kw = (W - 2 * M - 56) // 5
-    for i, (name, value, color) in enumerate(kpis):
-        x = M + i * (kw + 14)
+    kw = (W - 2 * M - 76) // 5
+    for i, (name, value, color, sub) in enumerate(kpis):
+        x = M + i * (kw + 19)
         card(x, yk, kw, kpi_h, name)
-        d.text((x + 20, yk + 72), value, font=f_kpi, fill=color)
+        d.text((x + 28, yk + 96), value, font=f_kpi, fill=color)
+        d.text((x + 28, yk + 172), fit(sub, f_small, kw - 56), font=f_small,
+               fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
     # ── 近 7 天趋势 ────────────────────────────────────────────────────────
-    card(M, yt, W - 2 * M, trend_h, "近 7 天 · 热痕", "GMT+8 日界 · 读+写 tokens · 空窗日只留一道爪印")
-    px, py, pw, ph = M + 44, yt + 100, W - 2 * M - 88, trend_h - 168
+    card(M, yt, W - 2 * M, trend_h, "近 7 天 · 热痕", "GMT+8 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
+    px, py, pw, ph = M + 50, yt + 140, W - 2 * M - 100, trend_h - 230
     vmax = max((v for _dv, v in series), default=0) or 1
     slot = pw / max(1, len(series))
     for i, (day_iso, val) in enumerate(series):
@@ -966,91 +1318,128 @@ def render_image(rows, all_rows, args, path: str) -> str:
         bw = max(16, int(slot * 0.48))
         bh = int(ph * val / vmax) if vmax else 0
         if val:
-            col = AMBER if val == vmax else "#7d6431"
+            col = AMBER if val == vmax else TH["bar2"]
             d.rounded_rectangle((bx, py + ph - bh, bx + bw, py + ph), 6, fill=col)
             lbl = compact(val)
-            d.text((int(bx + bw / 2 - d.textlength(lbl, font=f_small) / 2), int(py + ph - bh - 24)),
+            d.text((int(bx + bw / 2 - d.textlength(lbl, font=f_small) / 2), int(py + ph - bh - 32)),
                    lbl, font=f_small, fill=AMBER if val == vmax else MUTED)
         else:
-            d.line((bx, py + ph - 3, bx + bw, py + ph - 3), fill=LINE, width=3)
+            d.line((bx, py + ph - 4, bx + bw, py + ph - 4), fill=LINE, width=4)
         dl = day_iso[5:]
-        d.text((int(bx + bw / 2 - d.textlength(dl, font=f_small) / 2), int(py + ph + 12)),
+        d.text((int(bx + bw / 2 - d.textlength(dl, font=f_small) / 2), int(py + ph + 18)),
                dl, font=f_small, fill=DIM if i < len(series) - 1 else AMBER)
     d.line((px, py + ph + 4, px + pw, py + ph + 4), fill=LINE, width=2)
 
     # ── 按类别 / 按来源 ────────────────────────────────────────────────────
-    card(x1, y2, colw, row2_h, "按类别", "token 消耗 · 读（缓存+未命中）+ 写")
+    card(x1, y2, colw, row2_h, "按类别", "token 消耗 · 读（缓存+未命中）+ 写 · 占全天")
     for i, (name, rs) in enumerate(tasks):
-        aa, yy = agg(rs), y2 + 86 + i * 44
-        d.text((x1 + 28, yy), name[:20], font=f_label, fill=INK)
-        rtext(fmt(io(aa)), x1 + colw - 128, yy, f_value, INK)
-        d.text((x1 + colw - 118, yy + 5), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED)
-        bar(x1 + 28, yy + 30, colw - 56, 7, share(io(aa), total), AMBER)
+        aa, yy = agg(rs), y2 + 114 + i * 75
+        d.text((x1 + 38, yy), fit(name, f_label, colw - 38 - 200), font=f_label, fill=INK)
+        rtext(fmt(io(aa)), x1 + colw - 38, yy, f_label, AMBER)
+        d.text((x1 + 38, yy + 34), f"占 {pct(io(aa), total)} · {fmt(aa[0])} 次",
+               font=f_small, fill=DIM)
+        bar(x1 + 38, yy + 64, colw - 76, 7, share(io(aa), total), AMBER)
 
-    card(x2, y2, colw, row2_h, "按来源", "谁在点火 · 触发方式")
+    card(x2, y2, colw, row2_h, "按来源 × 类别", "谁在点火 · 条长 √ 刻度 · 占全天")
     smax = max((tk for _s, _c, tk in sources), default=0) or 1
     for i, (src_name, calls, tk) in enumerate(sources):
-        yy = y2 + 86 + i * 44
-        d.text((x2 + 28, yy), str(src_name)[:18], font=f_label, fill=INK)
-        rtext(fmt(tk), x2 + colw - 128, yy, f_value, AMBER)
-        d.text((x2 + colw - 118, yy + 5), f"{fmt(calls)} 次", font=f_small, fill=MUTED)
-        bar(x2 + 28, yy + 30, colw - 56, 6, 100.0 * tk / smax, BLUE)
-    d.line((x2 + 28, y2 + row2_h - 60, x2 + colw - 28, y2 + row2_h - 60), fill=LINE, width=1)
-    _stk = sum(tk for _s, _c, tk in sources) or 1
-    d.text((x2 + 28, y2 + row2_h - 50),
-           fit(f"{len(sources)} 种触发方式 · 最大一种占 {share(max((tk for _s, _c, tk in sources), default=0), _stk):.0f}%",
-               f_small, colw - 56), font=f_small, fill=DIM)
+        yy = y2 + 114 + i * 75
+        d.text((x2 + 38, yy), fit(str(src_name), f_label, colw - 38 - 220), font=f_label, fill=INK)
+        rtext(fmt(tk), x2 + colw - 38, yy, f_label, AMBER)
+        d.text((x2 + 38, yy + 34), f"占 {pct(tk, total)} · {fmt(calls)} 次",
+               font=f_small, fill=DIM)
+        bar(x2 + 38, yy + 64, colw - 76, 7, sqrt_share(tk, smax), BLUE)
+    d.line((x2 + 38, y2 + row2_h - 74, x2 + colw - 38, y2 + row2_h - 74), fill=LINE, width=1)
+    _stk = sum(tk for _s, _c, tk in src_tot) or 1
+    d.text((x2 + 38, y2 + row2_h - 62),
+           fit(f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 最大来源占 {share(max((tk for _s, _c, tk in src_tot), default=0), _stk):.0f}%",
+               f_small, colw - 76), font=f_small, fill=DIM)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
-    card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title")
+    card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title · 占全天")
     for i, s in enumerate(tops):
-        yy = y3 + 82 + i * 52
+        yy = y3 + 110 + i * 75
         tag = "" if s.get("profile") == "default" else f"{s.get('profile')}:"
         _t = tag + str(s.get("title") or sid_label(s["sid"]))
-        d.text((x1 + 28, yy), fit(_t, f_label, colw - 28 - 200), font=f_label, fill=INK)
-        rtext(f"{fmt(s['total'])} · {s['calls']} 次", x1 + colw - 28, yy, f_label, AMBER)
-        d.text((x1 + 28, yy + 24),
-               f"{hhmm(s['first'])}→{hhmm(s['last'])} · {s['task']} · 命中 {hit(s['cache'], s['input']):.0f}%",
+        d.text((x1 + 38, yy), fit(_t, f_label, colw - 38 - 200), font=f_label, fill=INK)
+        rtext(fmt(s["total"]), x1 + colw - 38, yy, f_label, AMBER)
+        d.text((x1 + 38, yy + 34),
+               fit(f"占 {pct(s['total'], total)} · {s['calls']} 次 · "
+                   f"{hhmm(s['first'])}→{hhmm(s['last'])} · {s['task']} · 命中 {hit(s['cache'], s['input']):.0f}%",
+                   f_small, colw - 76),
                font=f_small, fill=DIM)
 
-    card(x2, y3, colw, lower_h, "工具结果体量", "按 profile · messages 字符数 · 各取前 3")
-    yy = y3 + 84
+    card(x2, y3, colw, lower_h, "工具结果体量", f"messages 字符数 · 占比 · 前 {_per_tool} 条 + 其他")
+    yy = y3 + 112
+    _tool_all = sum(c for _l, c, _ts in split_rows) or 1
     if split_rows:
-        gmax = max(c for _l, c, _ts in split_rows) or 1
         for lbl, tchars, ts in split_rows:
-            d.text((x2 + 28, yy), fit(lbl, f_label, 200), font=f_label, fill=BLUE)
-            rtext(f"{fmt(tchars)} 字符", x2 + colw - 28, yy, f_label, AMBER)
-            bar(x2 + 28, yy + 25, colw - 56, 5, 100.0 * tchars / gmax, BLUE)
-            yy += 42
+            if _nprof > 1:
+                d.text((x2 + 38, yy), fit(lbl, f_label, 260), font=f_label, fill=BLUE)
+                rtext(fmt(tchars), x2 + colw - 38, yy, f_label, AMBER)
+                d.text((x2 + 38, yy + 34), f"{pct(tchars, _tool_all)} · 该 profile 全部工具", font=f_small, fill=DIM)
+                yy += 56
             for name, cnt, chars in ts:
-                d.text((x2 + 44, yy), fit(name, f_small, colw - 44 - 28 - 190), font=f_small, fill=INK)
-                rtext(f"{fmt(cnt)} 条 · {fmt(chars)}", x2 + colw - 28, yy, f_small, MUTED)
-                yy += 26
-            yy += 10
+                d.text((x2 + 38, yy), fit(str(name), f_label, colw - 38 - 220), font=f_label, fill=INK)
+                rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
+                d.text((x2 + 38, yy + 34), f"{fmt(cnt)} 条 · 占 {pct(chars, tchars)}", font=f_small, fill=DIM)
+                yy += 75
     else:
         tchars = sum(x[2] for x in tools) or 1
         for name, cnt, chars in tools:
-            d.text((x2 + 28, yy), fit(name, f_label, colw - 200), font=f_label, fill=INK)
-            rtext(f"{fmt(chars)} 字符", x2 + colw - 28, yy, f_label, AMBER)
-            bar(x2 + 28, yy + 28, colw - 56, 6, share(chars, tchars), BLUE)
-            yy += 52
+            d.text((x2 + 38, yy), fit(name, f_label, colw - 38 - 220), font=f_label, fill=INK)
+            rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
+            d.text((x2 + 38, yy + 34), f"{fmt(cnt)} 条 · 占 {pct(chars, tchars)}", font=f_small, fill=DIM)
+            yy += 75
 
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
     card(M, y4, W - 2 * M, model_h, "模型 / 通道", "tokens · 占比 · 调用 · 缓存命中 · 思考占输出")
-    c_tok, c_pct, c_bar, c_call, c_hit, c_rs = M + 640, M + 830, M + 940, M + 1200, M + 1300, M + 1400
+    c_tok, c_pct, c_bar, c_call, c_hit, c_rs = M + 820, M + 1030, M + 1150, M + 1440, M + 1570, M + 1700
     for i, (name, rs) in enumerate(models):
-        aa, yy = agg(rs), int(y4 + 78 + i * 44)
-        d.text((M + 28, yy), fit(name, f_label, c_tok - M - 60), font=f_label, fill=INK)
+        aa, yy = agg(rs), int(y4 + 108 + i * 62)
+        d.text((M + 38, yy), fit(name, f_label, c_tok - M - 80), font=f_label, fill=INK)
         d.text((c_tok, yy), fmt(io(aa)), font=f_value, fill=INK)
-        d.text((c_pct, yy + 3), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED)
-        bar(c_bar, yy + 8, 200, 10, share(io(aa), total), BLUE)
-        d.text((c_call, yy + 3), f"{fmt(aa[0])} 次", font=f_small, fill=MUTED)
-        d.text((c_hit, yy + 3), f"命中 {share(aa[3], aa[1] + aa[3]):.0f}%", font=f_small, fill=GREEN)
-        d.text((c_rs, yy + 3), f"思考 {share(aa[5], aa[2]):.0f}%", font=f_small, fill=BLUE)
+        d.text((c_pct, yy + 4), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED)
+        bar(c_bar, yy + 10, 220, 12, share(io(aa), total), BLUE)
+        d.text((c_call, yy + 4), f"{fmt(aa[0])} 次", font=f_small, fill=MUTED)
+        d.text((c_hit, yy + 4), f"命中 {share(aa[3], aa[1] + aa[3]):.0f}%", font=f_small, fill=GREEN)
+        d.text((c_rs, yy + 4), f"思考 {share(aa[5], aa[2]):.0f}%", font=f_small, fill=BLUE)
+
+    # ── 缓存未命中归因（左半）────────────────────────────────────────────
+    card(M, ym, _mw, miss_row_h, "缓存未命中归因",
+         fit(f"未命中 input 降序 · 合计 {fmt(a[1])}，占总 tokens {pct(a[1], total)}", f_small, _mw - 76))
+    _mtot = a[1] or 1
+    mmax = max((agg(rs)[1] for _n, rs in misses), default=0) or 1
+    for i, (name, rs) in enumerate(misses):
+        aa, yy = agg(rs), ym + 156 + i * 78
+        d.text((M + 38, yy), fit(str(name), f_label, _mw - 38 - 260), font=f_label, fill=INK)
+        rtext(fmt(aa[1]), M + _mw - 38, yy, f_label, AMBER)
+        d.text((M + 38, yy + 34),
+               fit(f"占未命中 {pct(aa[1], _mtot)} · {fmt(aa[0])} 次 · 命中 {hit(aa[3], aa[1]):.1f}%",
+                   f_small, _mw - 76),
+               font=f_small, fill=DIM)
+        bar(M + 38, yy + 66, _mw - 76, 7, share(aa[1], mmax), BLUE)
+
+    # ── 技能调用频次（右半 · usage-full 自己的账本）───────────────────────
+    card(_sx, ym, _sw, miss_row_h, "技能调用频次",
+         fit(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])} · 体量 ≈{fmt(_sk.get('tok', 0))} tok",
+             f_small, _sw - 76))
+    if not _sk_rows:
+        d.text((_sx + 38, ym + 132), "本窗口没有技能调用记录", font=f_body, fill=MUTED)
+    else:
+        _skmax = max((r["view"] + r["edit"] for r in _sk_rows), default=1) or 1
+        for i, r in enumerate(_sk_rows):
+            yy = ym + 132 + i * 58
+            d.text((_sx + 38, yy), fit(r["name"], f_label, _sw - 38 - 300), font=f_label, fill=INK)
+            rtext(f"看 {r['view']} · 改 {r['edit']} · "
+                  + (f"≈{ktok(r.get('tok', 0))}" if r.get("chars") else "体量 —"),
+                  _sx + _sw - 38, yy + 2, f_small, MUTED)
+            bar(_sx + 38, yy + 40, _sw - 76, 8, share(r["view"] + r["edit"], _skmax),
+                AMBER if r["view"] >= r["edit"] else BLUE)
 
     # ── 时段分布 ───────────────────────────────────────────────────────────
     card(M, y5, W - 2 * M, hour_h, "时段分布", "GMT+8 · 读+写 tokens")
-    plot_x, plot_y, plot_w, plot_h = M + 38, y5 + 105, W - 2 * M - 76, 135
+    plot_x, plot_y, plot_w, plot_h = M + 50, y5 + 140, W - 2 * M - 100, 190
     hmax = max((io(v) for v in hours.values()), default=0)
     slot = plot_w / 24
     for hour in range(24):
@@ -1059,13 +1448,12 @@ def render_image(rows, all_rows, args, path: str) -> str:
         bx, bw = int(plot_x + hour * slot + slot * .2), max(8, int(slot * .58))
         if bh:
             d.rounded_rectangle((bx, plot_y + plot_h - bh, bx + bw, plot_y + plot_h), 5,
-                                fill=AMBER if amount == hmax else "#8b6a32")
+                                fill=AMBER if amount == hmax else TH["bar2b"])
         hl = f"{hour:02d}"
-        d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(plot_y + plot_h + 12)),
+        d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(plot_y + plot_h + 18)),
                hl, font=f_small, fill=DIM)
-    d.line((plot_x, plot_y + plot_h + 5, plot_x + plot_w, plot_y + plot_h + 5), fill=LINE, width=2)
+    d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=LINE, width=2)
 
-    # ── 累计至今 + 会话画像 + 页脚 ─────────────────────────────────────────
     card(M, y6, W - 2 * M, life_h, "累计至今", "全部记账窗口")
     vals = [
         ("调用次数", fmt(lifetime[0])),
@@ -1074,16 +1462,16 @@ def render_image(rows, all_rows, args, path: str) -> str:
         ("推理", fmt(lifetime[5])),
         ("覆盖天数", f"{len({g8date(r[0]) for r in all_rows})} 天"),
     ]
-    iw = (W - 2 * M - 56) // 5
+    iw = (W - 2 * M - 76) // 5
     for i, (name, value) in enumerate(vals):
-        x = M + 28 + i * iw
-        d.text((x, y6 + 80), name, font=f_small, fill=MUTED)
-        d.text((x, y6 + 106), value, font=f_value, fill=INK)
-    d.line((M + 28, y6 + life_h - 62, W - M - 28, y6 + life_h - 62), fill=LINE, width=1)
-    d.text((M + 28, y6 + life_h - 50), footer_line(), font=f_body, fill=MUTED)
+        x = M + 38 + i * iw
+        d.text((x, y6 + 104), name, font=f_small, fill=MUTED)
+        d.text((x, y6 + 144), value, font=f_value, fill=INK)
+    d.line((M + 38, y6 + life_h - 84, W - M - 38, y6 + life_h - 84), fill=LINE, width=1)
+    d.text((M + 38, y6 + life_h - 70), daily_quip(), font=f_body, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
-          W - M - 28, y6 + life_h - 46, f_small, DIM)
+          W - M - 38, y6 + life_h - 64, f_small, DIM)
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     image.save(path, "PNG", optimize=True)
@@ -1106,7 +1494,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     S = 1.5                      # 字号缩放：宽屏看着更舒服，但别把 1600 画布拉大
     M = 90                       # 左右安全边（1600 版的 56 * 1.6）
     GAP = 24
-    TH = theme()
+    TH = theme_of(args)
     BG, PANEL, LINE = TH["bg"], TH["panel"], TH["line"]
     INK, MUTED, DIM = TH["ink"], TH["muted"], TH["dim"]
     AMBER, GREEN, BLUE = TH["amber"], TH["green"], TH["blue"]
@@ -1145,16 +1533,37 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     models = sorted(group(day, lambda r: r[9]).items(), key=lambda kv: -io(agg(kv[1])))[:5]
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
     tops = top_sessions(day, meta_all, limit=min(args.limit, 4))
-    sources = by_source(day, meta_all)[:4]
+    src_tot = by_source(day, meta_all)
+    sources = by_source_task(day, meta_all, top=4)
     stats = session_stats(day, meta_all)
-    series = daily_series(all_rows, days=7)
+    series = daily_series(all_rows, days=7, end_day=g8date(day[0][0]))
     hours = {h: x for h, x in by_hour(day)}
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     split = load_messages_per_profile(lo_m, hi_m)
     if getattr(args, "profile", None):
         keep = {lbl for lbl, _ in discover_dbs(profile=args.profile)}
         split = {k: v for k, v in split.items() if k in keep}
-    split_rows = [(lbl, sum(x[2] for x in ts), ts[:2]) for lbl, (ts, _roles) in sorted(split.items()) if ts]
+    _nprof = sum(1 for _lbl, (ts, _r) in split.items() if ts) or 1
+    # 昨日与近 6 日基线（口径 = io()，与头部总数同源）
+    _yest_w = day_bucket(all_rows, (g8date(day[0][0]) - timedelta(days=1)).isoformat())
+    _base_w = []
+    for _i in range(1, 7):
+        _bw = day_bucket(all_rows, (g8date(day[0][0]) - timedelta(days=_i)).isoformat())
+        if _bw and io(_bw):
+            _base_w.append(io(_bw))
+    _avg_w = int(sum(_base_w) / len(_base_w)) if _base_w else 0
+    _insight_w = insight_line(
+        total, a[2],
+        io(_yest_w) if _yest_w else None,
+        _avg_w,
+        sources[0][0] if sources else "",
+        share(sources[0][2], total) if sources else 0.0,
+        share(tops[0]["total"], total) if tops else 0.0,
+    )
+    # 宽版空间紧：单 profile 6 条 + 其他合并；多 profile 平分前 2
+    _per_tool = 2 if _nprof > 1 else 6
+    split_rows = tool_rows(split, _per_tool)
+    _tool_all_w = sum(c for _l, c, _ts in split_rows) or 1
 
     image = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(image)
@@ -1166,7 +1575,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
             d.text((x + 31, y + 22 + px(26) + 8), sub, font=f_small, fill=MUTED)
 
     def bar(x, y, w, h, pct, color):
-        d.rounded_rectangle((x, y, x + w, y + h), h // 2, fill="#222c3a")
+        d.rounded_rectangle((x, y, x + w, y + h), h // 2, fill=TH["track"])
         fw = max(0, min(w, int(w * max(0, min(100, pct)) / 100)))
         if fw:
             d.rounded_rectangle((x, y, x + fw, y + h), h // 2, fill=color)
@@ -1191,20 +1600,30 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     rtext(f"数据源 {' + '.join(lbl for lbl, _ in _dbs)}   ·   生成于 {now}   ·   {aspect}",
           W - M, 134, f_body, DIM)
 
+    # ── 一句话结论 ─────────────────────────────────────────────────────────
+    d.rounded_rectangle((M, 170, W - M, 226), 18, fill=TH["bubble"], outline=LINE, width=1)
+    d.rounded_rectangle((M + 22, 190, M + 30, 206), 4, fill=AMBER)
+    d.text((M + 48, 187), fit(_insight_w, f_body, W - 2 * M - 96), font=f_body, fill=INK)
+
     # ── KPI 通栏 ───────────────────────────────────────────────────────────
-    kpi_y, kpi_h = 196, 176
+    kpi_y, kpi_h = 246, 176
     kpis = [
-        ("总 tokens", fmt(total), AMBER),
-        ("模型调用", fmt(a[0]), BLUE),
-        ("缓存命中率", f"{hit(a[3], a[1]):.1f}%", GREEN),
-        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK),
-        ("思考 tokens", f"{compact(a[5])} · {share(a[5], a[2]):.0f}%", BLUE),
+        ("总 tokens", fmt(total), AMBER, delta_txt(total, io(_yest_w) if _yest_w else None)),
+        ("模型调用", fmt(a[0]), BLUE, delta_txt(a[0], _yest_w[0] if _yest_w else None)),
+        ("缓存命中率", f"{hit(a[3], a[1]):.1f}%", GREEN,
+         delta_pp_txt(hit(a[3], a[1]), hit(_yest_w[3], _yest_w[1]) if _yest_w else None)),
+        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK,
+         delta_txt(a[1] + a[3] + a[2], io(_yest_w) if _yest_w else None)),
+        ("思考 tokens", f"{compact(a[5])} · {share(a[5], a[2]):.0f}%", BLUE,
+         delta_txt(a[5], _yest_w[5] if _yest_w else None)),
     ]
     kw = (W - 2 * M - 4 * GAP) // 5
-    for i, (name, value, color) in enumerate(kpis):
+    for i, (name, value, color, sub) in enumerate(kpis):
         x = M + i * (kw + GAP)
         card(x, kpi_y, kw, kpi_h, name)
         d.text((x + 30, kpi_y + 92), value, font=f_kpi, fill=color)
+        d.text((x + 30, kpi_y + 150), fit(sub, f_small, kw - 60), font=f_small,
+               fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
     # ── 版面骨架 ───────────────────────────────────────────────────────────
     inner = W - 2 * M
@@ -1218,7 +1637,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── B1 左：近 7 天趋势 ─────────────────────────────────────────────────
     tw = 1510
-    card(M, b1_y, tw, b1_h, "近 7 天 · 热痕", "GMT+8 日界 · 读+写 tokens · 空窗日只留一道爪印")
+    card(M, b1_y, tw, b1_h, "近 7 天 · 热痕", "GMT+8 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
     plot_x, plot_y = M + 46, b1_y + 128
     plot_w, plot_h = tw - 92, b1_h - 196
     vmax = max((v for _dv, v in series), default=0) or 1
@@ -1229,7 +1648,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         bh = int(plot_h * val / vmax)
         if val:
             d.rounded_rectangle((bx, plot_y + plot_h - bh, bx + bw, plot_y + plot_h), 8,
-                                fill=AMBER if val == vmax else "#7d6431")
+                                fill=AMBER if val == vmax else TH["bar2"])
             lbl = compact(val)
             d.text((int(bx + bw / 2 - d.textlength(lbl, font=f_small) / 2), int(plot_y + plot_h - bh - 32)),
                    lbl, font=f_small, fill=AMBER if val == vmax else MUTED)
@@ -1255,7 +1674,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         bw = max(10, int(hslot * 0.6))
         if bh:
             d.rounded_rectangle((bx, hpy + hph - bh, bx + bw, hpy + hph), 6,
-                                fill=AMBER if amount == hmax else "#8b6a32")
+                                fill=AMBER if amount == hmax else TH["bar2b"])
         hl = f"{hour:02d}"
         d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(hpy + hph + 14)),
                hl, font=f_small, fill=DIM)
@@ -1270,22 +1689,22 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         tag = "" if s.get("profile") == "default" else f"{s.get('profile')}:"
         d.text((M + 30, yy), fit(tag + str(s.get("title") or sid_label(s["sid"])), f_label, w_sess - 260),
                font=f_label, fill=INK)
-        rtext(f"{fmt(s['total'])}", M + w_sess - 30, yy, f_label, AMBER)
+        rtext(f"{fmt(s['total'])} · {pct(s['total'], total, 0)}", M + w_sess - 30, yy, f_label, AMBER)
         _t1 = hhmm(s["first"]).split(" ")[-1]
         _t2 = hhmm(s["last"]).split(" ")[-1]
         d.text((M + 30, yy + 32), f"{_t1}→{_t2}  ·  {s['calls']} 次  ·  命中 {hit(s['cache'], s['input']):.0f}%",
                font=f_small, fill=DIM)
 
     tx = M + w_sess + GAP
-    card(tx, b2_y, w_tool, b2_h, "工具结果体量", "按 profile · 各取前 2")
+    card(tx, b2_y, w_tool, b2_h, "工具结果体量", f"按 profile · 前 {_per_tool} · 条长 √")
     yy = int(b2_y + 100)
     gmax = max([c for _l, c, _ts in split_rows], default=1) or 1
     _nlines = sum(len(ts) for _l, _c, ts in split_rows) or 1
     tstep = max(24, min(32, (b2_h - 100 - 60 * len(split_rows)) // _nlines))
     for lbl, tchars, ts in split_rows:
         d.text((tx + 30, yy), fit(lbl, f_label, 200), font=f_label, fill=BLUE)
-        rtext(f"{fmt(tchars)} 字符", tx + w_tool - 30, yy, f_label, AMBER)
-        bar(tx + 30, yy + 32, w_tool - 60, 6, 100.0 * tchars / gmax, BLUE)
+        rtext(f"{fmt(tchars)} · {pct(tchars, _tool_all_w, 0)}", tx + w_tool - 30, yy, f_label, AMBER)
+        bar(tx + 30, yy + 32, w_tool - 60, 6, sqrt_share(tchars, gmax), BLUE)
         yy += 52
         for name, cnt, chars in ts:
             d.text((tx + 50, yy), fit(name, f_small, w_tool - 60 - 240), font=f_small, fill=INK)
@@ -1316,12 +1735,12 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         rtext(f"{fmt(io(aa))}  {share(io(aa), total):.0f}%", M + w_cat - 30, yy, f_row, AMBER)
 
     sx = M + w_cat + GAP
-    card(sx, b3_y, w_src, b3_h, "按来源", "谁在点火 · 触发方式")
+    card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火")
     smax = max([tk for _s, _c, tk in sources], default=1) or 1
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = int(b3_y + 96 + i * 34)
         d.text((sx + 30, yy), fit(src_name, f_row, 220), font=f_row, fill=INK)
-        rtext(f"{fmt(tk)} · {fmt(calls)} 次", sx + w_src - 30, yy, f_row, AMBER)
+        rtext(f"{fmt(tk)} · {fmt(calls)} 次 · {pct(tk, total, 0)}", sx + w_src - 30, yy, f_row, AMBER)
 
     lx = sx + w_src + GAP
     card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口")
@@ -1340,7 +1759,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── 页脚 ───────────────────────────────────────────────────────────────
     d.line((M, H - 46, W - M, H - 46), fill=LINE, width=1)
-    d.text((M, H - 36), fit(footer_line(), f_small, 1500), font=f_small, fill=MUTED)
+    d.text((M, H - 36), fit(daily_quip(), f_small, 1500), font=f_small, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
           W - M, H - 36, f_small, DIM)
@@ -1353,12 +1772,6 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 # --------------------------------------------------------------------------
 # 命令入口
 
-def _default_aspect() -> str:
-    """本地配置里的默认版式；非法值退回 tall。"""
-    want = str(LOCAL.get("aspect") or "").strip()
-    return want if want in ("tall", "16:9", "16:10") else "tall"
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="Hermes token 用量全量分析")
     ap.add_argument("--date", help="目标 GMT+8 日期 YYYY-MM-DD")
@@ -1369,8 +1782,10 @@ def main() -> None:
                     help="输出单张 PNG 用量报表；可选指定保存路径")
     ap.add_argument("--limit", type=int, default=5, help="会话 Top N（默认 5）")
     ap.add_argument("--profile", help="只统计指定 profile（大小写不敏感）")
-    ap.add_argument("--aspect", default=_default_aspect(), choices=["tall", "16:9", "16:10"],
+    ap.add_argument("--aspect", default="tall", choices=["tall", "16:9", "16:10"],
                     help="PNG 版式：tall 竖版（默认）/ 16:9 / 16:10 宽屏")
+    ap.add_argument("--theme", default="dark", choices=["dark", "light"],
+                    help="PNG 配色：dark 暗色（默认）/ light 亮色")
     args = ap.parse_args()
 
     rows = load_rows(profile=args.profile)

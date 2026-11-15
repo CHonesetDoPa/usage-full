@@ -23,20 +23,27 @@ from fastapi.responses import FileResponse, JSONResponse
 
 router = APIRouter()
 
-_HOME = Path(os.environ.get("HERMES_HOME") or "/opt/data")
+_HOME = Path(os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes"))
+_PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _default_script() -> Path:
-    """The exact file ``/usagedetails`` runs (HERMES_HOME/scripts), with the repo copy as fallback —
-    one source of truth, so the panel and the command cannot drift."""
+    """The exact file ``/usagedetails`` runs — one source of truth, so the panel and the
+    command cannot drift.
+
+    Order: ``USAGE_FULL_SCRIPT`` → ``$HERMES_HOME/scripts/usage_full.py`` → the bundled copy.
+    """
+    env = os.environ.get("USAGE_FULL_SCRIPT")
+    if env:
+        return Path(os.path.expanduser(env))
     for cand in (_HOME / "scripts" / "usage_full.py",
-                 Path("/opt/data/tools/usage-full-repo/scripts/usage_full.py")):
+                 _PLUGIN_DIR / "scripts" / "usage_full.py"):
         if cand.is_file():
             return cand
-    return _HOME / "scripts" / "usage_full.py"
+    return _PLUGIN_DIR / "scripts" / "usage_full.py"
 
 
-SCRIPT = Path(os.environ.get("USAGE_FULL_SCRIPT") or _default_script())
+SCRIPT = _default_script()
 CACHE_DIR = _HOME / "cache" / "usage-dashboard"
 STATE_DIR = _HOME / "state"
 
@@ -61,7 +68,7 @@ def _load() -> Any:
             return _mod
         if not SCRIPT.is_file():
             raise HTTPException(status_code=503, detail=f"报表后端脚本缺失: {SCRIPT}")
-        spec = importlib.util.spec_from_file_location("bitty_usage_full", str(SCRIPT))
+        spec = importlib.util.spec_from_file_location("usage_full_mod", str(SCRIPT))
         if spec is None or spec.loader is None:
             raise HTTPException(status_code=503, detail="无法加载报表后端脚本")
         mod = importlib.util.module_from_spec(spec)

@@ -1,4 +1,27 @@
+# Python
 __pycache__/
 *.py[cod]
-.DS_Store
 .pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# 报表产物
+cache/
+*.png
+!docs/*.png
+
+# 本地个性化（个人的标题/页脚短句/字体/配色，不进 git）
+local/
+usage-full.local.json
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
+
+# 备份
+*.bak-*

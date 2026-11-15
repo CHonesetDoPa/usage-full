@@ -1,6 +1,6 @@
 /* usage-details dashboard panel — layout only; colors come from the host theme vars.
  *
- * 字号阶梯与 bitty-app / usage-details / husk / bitty-vision / dashboard-tgauth 共用（2026-11-07 对齐）。
+ * 字号阶梯与宿主 dashboard 的其它面板共用（2026-11-07 对齐）。
  * dashboard 的 1rem = 15px。只允许：.67(≈10) .73(≈11) .8(12) .87(≈13) 1(15)
  * 1.13(≈17) 1.23(≈18.5) 1.33(≈20) 1.47(≈22)。不要新增中间值，不要写 px 硬值。
  * 圆角只从宿主 token 取（--radius-sm/md/lg），胶囊固定 999px。 

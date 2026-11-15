@@ -106,7 +106,7 @@ check("_match_command 认裸 /usagedetails",
 check("_match_command 认下划线写法",
       mod._match_command("/usage_details") == "")
 check("_match_command 认 @botname 后缀",
-      mod._match_command("/usagedetails@BittyHemmy404Bot plain") == "plain")
+      mod._match_command("/usagedetails@examplebot plain") == "plain")
 check("_match_command 不认内置 /usage",
       mod._match_command("/usage all") is None)
 check("_match_command 不认旧名 /usage-full",

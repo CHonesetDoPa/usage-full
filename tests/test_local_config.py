@@ -24,42 +24,38 @@ def test_without_local_config_defaults_are_neutral(tmp_path, monkeypatch):
     assert mod.LOCAL == {}
     assert mod.TITLE == "Hermes Token 用量"
     assert mod.SUBTITLE == ""
-    assert mod.FOOTER_NOTE == ""
-    assert mod.theme() == mod.DEFAULT_THEME
+    assert mod.theme_of(_args())["bg"] == mod.THEMES["dark"]["bg"]
 
 
-def test_local_config_overrides_title_subtitle_and_theme(tmp_path, monkeypatch):
+def test_local_config_overrides_title_and_subtitle(tmp_path, monkeypatch):
     cfg = _write_cfg(tmp_path, {
         "title": "我的账本",
         "subtitle": "实时 + 聚合",
-        "footer_note": "内部数据，勿外传",
-        "aspect": "16:10",
-        "theme": {"amber": "#ff8800", "bogus": "ignored"},
+        "quips_file": "",
+        "unknown_field": "ignored",
     })
     monkeypatch.setenv("USAGE_DETAILS_LOCAL", str(cfg))
     mod = _load(_fixture(tmp_path))
     assert mod.TITLE == "我的账本"
     assert mod.SUBTITLE == "实时 + 聚合"
-    assert mod.FOOTER_NOTE == "内部数据，勿外传"
-    assert mod.theme()["amber"] == "#ff8800"
-    assert "bogus" not in mod.theme(), "未知键必须被忽略，不能塞进配色"
-    assert mod._default_aspect() == "16:10"
+    # 配色不走本地配置：暗/亮两档由 --theme 决定，未知字段一律不进 THEMES
+    assert set(mod.THEMES) == {"dark", "light"}
+    assert "unknown_field" not in mod.THEMES
 
 
-def test_invalid_aspect_falls_back_to_tall(tmp_path, monkeypatch):
-    cfg = _write_cfg(tmp_path, {"aspect": "42:1"})
+def test_aspect_only_has_three_supported_layouts(tmp_path):
+    """版式由 --aspect 的 choices 兜住，本地配置不能注入不存在的版式。"""
+    mod = _load(_fixture(tmp_path))
+    assert set(mod.ASPECTS) == {"tall", "16:9", "16:10"}
+
+
+def test_quips_file_replaces_builtin_pool(tmp_path, monkeypatch):
+    qf = tmp_path / "quips.txt"
+    qf.write_text("# 注释行会被跳过\n只有这一句\n", encoding="utf-8")
+    cfg = _write_cfg(tmp_path, {"quips_file": str(qf)})
     monkeypatch.setenv("USAGE_DETAILS_LOCAL", str(cfg))
     mod = _load(_fixture(tmp_path))
-    assert mod._default_aspect() == "tall"
-
-
-def test_footer_line_appends_note(tmp_path, monkeypatch):
-    cfg = _write_cfg(tmp_path, {"footer_note": "签名"})
-    monkeypatch.setenv("USAGE_DETAILS_LOCAL", str(cfg))
-    mod = _load(_fixture(tmp_path))
-    line = mod.footer_line()
-    assert line.startswith(mod.daily_quip()), line
-    assert line.endswith("签名"), line
+    assert mod.daily_quip("2026-11-15") == "只有这一句"
 
 
 def test_broken_json_is_ignored_not_fatal(tmp_path, monkeypatch):

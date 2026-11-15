@@ -29,8 +29,36 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-HERMES_HOME = Path(os.environ.get("HERMES_HOME") or "/opt/data")
-SCRIPT = HERMES_HOME / "scripts" / "usage_full.py"
+PLUGIN_DIR = Path(__file__).resolve().parent
+
+
+def _hermes_home() -> Path:
+    """Hermes 数据目录：``HERMES_HOME`` 环境变量，缺省 ``~/.hermes``。"""
+    env = os.environ.get("HERMES_HOME")
+    return Path(os.path.expanduser(env)) if env else Path(os.path.expanduser("~/.hermes"))
+
+
+HERMES_HOME = _hermes_home()
+
+
+def _resolve_script() -> Path:
+    """报表后端脚本，按序取第一个存在的：
+
+    1. ``USAGE_FULL_SCRIPT``（显式覆盖）
+    2. ``$HERMES_HOME/scripts/usage_full.py``（历史上手动安装的位置）
+    3. 插件自带的 ``scripts/usage_full.py``（clone 下来就能跑）
+    """
+    env = os.environ.get("USAGE_FULL_SCRIPT")
+    if env:
+        return Path(os.path.expanduser(env))
+    for cand in (HERMES_HOME / "scripts" / "usage_full.py",
+                 PLUGIN_DIR / "scripts" / "usage_full.py"):
+        if cand.is_file():
+            return cand
+    return PLUGIN_DIR / "scripts" / "usage_full.py"
+
+
+SCRIPT = _resolve_script()
 ENV_FILE = HERMES_HOME / ".env"
 
 HTTP_TIMEOUT = 25               # 秒
@@ -138,6 +166,11 @@ def _run_report(extra_args: list, live_block: str = "") -> str:
         return f"usagedetails: 缺少后端脚本 {SCRIPT}"
     env = dict(os.environ)
     env["HERMES_HOME"] = str(HERMES_HOME)
+    # 本地个性化配置只在插件目录里时（脚本装在 $HERMES_HOME/scripts 的旧装法），
+    # 显式告诉脚本去哪找；脚本自己也会顺手找 $HERMES_HOME/usage-full.local.json。
+    local_cfg = PLUGIN_DIR / "local" / "config.json"
+    if local_cfg.is_file() and not env.get("USAGE_DETAILS_LOCAL"):
+        env["USAGE_DETAILS_LOCAL"] = str(local_cfg)
     if live_block:
         # 脚本是独立进程，看不到 live agent —— 实时块只能这样传进去。
         env["USAGE_DETAILS_LIVE_BLOCK"] = live_block
@@ -525,9 +558,9 @@ def _ensure_command_def() -> bool:
 
 
 # ── 菜单槽位 ────────────────────────────────────────────────────────────────
-# /usage → /usagedetails 的 Telegram 菜单槽位替换**已移交 bitty-menu 插件**（它是唯一的菜单
-# 策展点，SWAPS 表第一条）。这里不再猴补丁 telegram_menu_commands —— 两份补丁叠罗汉时
-# 「谁在内层」要靠装载顺序猜，不如集中一处。本插件只负责命令本体（注册 / 分发 / 报表）。
+# /usage → /usagedetails 的 Telegram 菜单槽位替换交给**独立的菜单插件**（本仓库不含）。
+# 这里不猴补丁 telegram_menu_commands —— 两份补丁叠罗汉时「谁在内层」要靠装载顺序猜，
+# 不如集中一处。本插件只负责命令本体（注册 / 分发 / 报表）。
 
 
 def register(ctx) -> None:
