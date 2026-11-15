@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone, timedelta
@@ -65,6 +66,8 @@ HTTP_TIMEOUT = 25               # 秒
 SCRIPT_TIMEOUT = 60             # 秒
 GMT8 = timezone(timedelta(hours=8))
 _FALLBACK_PYTHON = "/usr/bin/python3"
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 CMD_NAMES = ("usagedetails", "usage-details")   # Telegram 会把下划线规范成连字符，两个都收
 
@@ -185,8 +188,11 @@ def _run_report(extra_args: list, live_block: str = "") -> str:
         return f"usagedetails: 无法执行脚本：{exc}"
     out = (proc.stdout or "").strip()
     if proc.returncode != 0 or not out:
-        err = (proc.stderr or "").strip()[-400:]
-        return f"usagedetails: 报表脚本退出码 {proc.returncode}\n{err or '(无输出)'}"
+        err = (proc.stderr or "").strip()
+        # 脚本自己给的校验提示通常只有一行 —— 直接转给用户，别拿退出码当答案
+        if err and "\n" not in err and len(err) < 160:
+            return f"usagedetails: {err}"
+        return f"usagedetails: 报表脚本退出码 {proc.returncode}\n{err[-400:] or '(无输出)'}"
     return out
 
 
@@ -258,10 +264,14 @@ def _parse_args(raw: str) -> tuple:
             mode = "image"
         elif tok in ("all", "累计", "total"):
             script_args.append("--all")
-        elif tok in ("days", "day", "d", "天") and nxt.isdigit():
+        elif tok in ("days", "day", "d", "天"):
+            if not nxt.isdigit():
+                return "error", f"days 后面要跟数字（例如 days 7），收到的是「{nxt or '空'}」"
             script_args += ["--days", nxt]
             i += 1
-        elif tok in ("limit", "top", "n") and nxt.isdigit():
+        elif tok in ("limit", "top", "n"):
+            if not nxt.isdigit():
+                return "error", f"limit 后面要跟数字（例如 limit 10），收到的是「{nxt or '空'}」"
             script_args += ["--limit", nxt]
             i += 1
         elif tok in ("profile",) and nxt:
@@ -279,9 +289,15 @@ def _parse_args(raw: str) -> tuple:
         elif tok.isdigit():
             script_args += ["--days", tok]
         elif tok in _VALUE_FLAGS and nxt:
+            if tok == "--date" and not _DATE_RE.match(nxt):
+                return "error", f"date 要用 YYYY-MM-DD，收到的是「{nxt}」"
+            if tok in ("--days", "--limit") and not nxt.isdigit():
+                return "error", f"{tok} 后面要跟数字，收到的是「{nxt}」"
             script_args += [tok, nxt]
             i += 1
-        elif tok in ("date", "日期") and nxt:
+        elif tok in ("date", "日期"):
+            if not _DATE_RE.match(nxt or ""):
+                return "error", f"date 要用 YYYY-MM-DD（例如 date 2026-11-01），收到的是「{nxt or '空'}」"
             script_args += ["--date", nxt]
             i += 1
         elif tok.startswith("--"):
@@ -355,6 +371,8 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
     mode, script_args = _parse_args(raw_args)
     if mode == "help":
         return _HELP
+    if mode == "error":
+        return f"usagedetails: {script_args}"
     try:
         platform, chat_id, thread_id = target or _target()
         if mode == "plain":
