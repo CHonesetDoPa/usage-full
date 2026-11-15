@@ -54,7 +54,8 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 | `date YYYY-MM-DD` | 指定某一天 |
 | `limit N` / `top N` | Top 列表长度 |
 | `profile NAME` | 只看一个 profile |
-| `wide` / `16:9` | 宽屏版式 |
+| `wide` / `16:9` | 宽屏版式（`wide` = 16:10） |
+| `dark` / `light`（`暗色` / `亮色`） | 配色，选过会记住 |
 | `help` | 打印帮助 |
 
 **仅限私聊**：群组/论坛话题/频道里调用会被拦下并回一句提示——报表里有你的用量与会话标题，不适合公开贴。
@@ -101,8 +102,7 @@ cp -r local.example local && $EDITOR local/config.json
   "footer_note": "内部数据，勿外传",
   "font": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
   "quips_file": "local/quips.txt",
-  "aspect": "16:10",
-  "theme": { "amber": "#ff8800", "green": "#3ddc97" }
+  "aspect": "16:10"
 }
 ```
 
@@ -113,8 +113,9 @@ cp -r local.example local && $EDITOR local/config.json
 | `footer_note` | 页脚落款，拼在每日短句后面 |
 | `font` | 出图字体，等价于 `USAGE_DETAILS_FONT` |
 | `quips_file` | 页脚短句池，每行一条，`#` 注释；同一天固定取同一条 |
-| `aspect` | 默认版式：`tall` / `16:9` / `16:10` |
-| `theme` | 配色覆盖：`bg` `panel` `line` `ink` `muted` `dim` `amber` `green` `blue` |
+| `aspect` | 默认版式：`tall` / `16:9` / `16:10`，非法值回落 `tall` |
+
+配色不开放任意覆盖：只有 `dark` / `light` 两套预设，用 `/usagedetails dark` / `light`（或面板上的开关）切换，选过的会记住。这样对比度和可读性不会被某个颜色配歪。
 
 查找顺序：`USAGE_DETAILS_LOCAL` → `$HERMES_HOME/usage-full.local.json` → `<插件目录>/local/config.json`。未知字段忽略，坏 JSON 只打一行警告并回落默认；`USAGE_DETAILS_LOCAL=off` 可强制忽略全部本地配置（生成干净示例图时用）。
 
@@ -150,13 +151,16 @@ pip install pytest pillow
 python -m pytest tests -q
 ```
 
-`tests/test_busy_path.py` 打的是 Hermes 自己的判定函数，需要 Hermes 源码可导入：
+测试自己找脚本：先看本仓 `scripts/usage_full.py`，找不到才回落 `$HERMES_HOME/scripts/usage_full.py`
+（旧装法）。所以 clone 下来直接跑就行，不需要先装进插件目录。
+
+`tests/test_busy_path.py` 打的是 Hermes 自己的判定函数，需要能 import 到 `hermes_cli`：
 
 ```bash
-HERMES_REPO=/path/to/hermes python tests/test_busy_path.py
+HERMES_REPO=/path/to/hermes/src python tests/test_busy_path.py
 ```
 
-没有源码树时该文件会自动跳过（不算失败）。
+拿不到源码树时它会自己跳过；同理 `tests/test_daily_entry.py` 只在有每日推送脚本时运行。
 
 ## License
 

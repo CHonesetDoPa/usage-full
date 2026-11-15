@@ -137,6 +137,25 @@ def _result_chars(tool_name: str, result: Any) -> int:
         return 0
 
 
+RETENTION_DAYS = 180
+
+
+def _prune_once_a_day(conn: sqlite3.Connection) -> None:
+    """记账表只增不删，这里一天最多清一次：丢掉 RETENTION_DAYS 天前的行。
+
+    用 meta 里的 last_prune 打点，避免每次工具调用都算一遍；失败静默（fail-open）。
+    """
+    today = time.strftime("%Y-%m-%d")
+    try:
+        if _meta_get(conn, "last_prune") == today:
+            return
+        conn.execute("DELETE FROM tool_calls WHERE ts < ?", (time.time() - RETENTION_DAYS * 86400,))
+        _meta_set(conn, "last_prune", today)
+        conn.commit()
+    except Exception:
+        pass
+
+
 def record(*, tool_name: str, args: Any, session_id: str = "", tool_call_id: str = "",
            result: Any = None) -> None:
     key = args_key(tool_name, args)
@@ -152,6 +171,7 @@ def record(*, tool_name: str, args: Any, session_id: str = "", tool_call_id: str
                 (time.time(), session_id, tool_name, key, tool_call_id, chars),
             )
             conn.commit()
+            _prune_once_a_day(conn)
         finally:
             conn.close()
     except Exception:

@@ -629,6 +629,44 @@ def top_sessions(rows, meta, limit=5) -> list[dict]:
     return out
 
 
+def prune_png_cache(directory: str, keep: int = 40, max_age_days: int = 14) -> int:
+    """顺手清一次报表缓存：只动 ``usage-*.png``，保留最新 ``keep`` 个且不超过 ``max_age_days`` 天。
+
+    以前只写不删（2026-11-15 实测 cache/usage 32 MB / 102 个文件），这里做成机会性清理：
+    目录里文件数没超过 ``keep`` 就不扫；删失败只记 debug，绝不影响这次出图。
+    """
+    try:
+        files = [os.path.join(directory, n) for n in os.listdir(directory)
+                 if n.startswith("usage-") and n.endswith(".png")]
+    except OSError:
+        return 0
+    if len(files) <= keep:
+        return 0
+    removed = 0
+    cutoff = datetime.now().timestamp() - max_age_days * 86400
+    for i, path in enumerate(sorted(files, key=lambda p: os.path.getmtime(p), reverse=True)):
+        try:
+            if i < keep and os.path.getmtime(path) >= cutoff:
+                continue
+            os.unlink(path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def trend_series(day_rows, all_rows, days=7) -> list[tuple]:
+    """PNG 里的「近 N 天趋势」：数据取全量，窗口末日取**窗口最后一行**。
+
+    2026-11-15 修：这里原来写的是 ``g8date(day_rows[0][0])``，取成了窗口最早
+    那一天，于是 days N / all / 宽屏视图里整块柱子往前挪了 N-1 天，只剩最左一根
+    有值，和纯文本同一区块对不上（纯文本走 daily_series 的 max 口径）。
+    """
+    if not day_rows:
+        return daily_series(all_rows, days=days)
+    return daily_series(all_rows, days=days, end_day=g8date(max(r[0] for r in day_rows)))
+
+
 def daily_series(all_rows, days=7, end_day=None) -> list[tuple]:
     out = []
     if not all_rows:
@@ -692,6 +730,11 @@ GREETINGS_FILE = (os.environ.get("USAGE_DETAILS_GREETINGS")
 TITLE = (os.environ.get("USAGE_DETAILS_TITLE")
          or str(LOCAL.get("title") or "") or "Hermes Token 用量").strip()
 SUBTITLE = str(LOCAL.get("subtitle") or "").strip()
+FOOTER_NOTE = str(LOCAL.get("footer_note") or "").strip()
+# 默认版式：本地配置可改，非法值一律回落 tall（别让一个 typo 把报表画歪）
+DEFAULT_ASPECT = str(LOCAL.get("aspect") or "").strip().lower()
+if DEFAULT_ASPECT not in ("tall", "16:9", "16:10"):
+    DEFAULT_ASPECT = "tall"
 QUIPS = (
     "账本上的每个数字，都是一次真实的调用。",
     "上下文越长，读缓存越值。",
@@ -711,6 +754,12 @@ def _clean_quip(text: str) -> str:
     kept = "".join(ch for ch in text if ch.isascii() or "\u4e00" <= ch <= "\u9fff" or ch in _QUIP_PUNCT)
     kept = _QUIP_START.sub("", kept).strip()
     return kept or QUIPS[0]
+
+
+def footer_line(day_iso: str | None = None) -> str:
+    """页脚文案：每日短句 [· 本地落款]（落款来自 local/config.json 的 footer_note）。"""
+    quip = daily_quip(day_iso)
+    return f"{quip}   ·   {FOOTER_NOTE}" if FOOTER_NOTE else quip
 
 
 def daily_quip(day_iso: str | None = None) -> str:
@@ -1054,7 +1103,7 @@ def render_plain(rows, all_rows, args) -> str:
     )
 
     L.append("")
-    L.append(f"—— {daily_quip()}")
+    L.append(f"—— {footer_line()}")
     L.append("更多窗口: /usagedetails all / days N / date YYYY-MM-DD / plain")
     return "\n".join(L)
 
@@ -1185,7 +1234,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     src_tot = by_source(day, meta_all)
     sources = by_source_task(day, meta_all, top=8)
     stats = session_stats(day, meta_all)
-    series = daily_series(all_rows, days=7, end_day=g8date(day[0][0]))
+    series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     split = load_messages_per_profile(lo_m, hi_m)
@@ -1468,7 +1517,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
         d.text((x, y6 + 104), name, font=f_small, fill=MUTED)
         d.text((x, y6 + 144), value, font=f_value, fill=INK)
     d.line((M + 38, y6 + life_h - 84, W - M - 38, y6 + life_h - 84), fill=LINE, width=1)
-    d.text((M + 38, y6 + life_h - 70), daily_quip(), font=f_body, fill=MUTED)
+    d.text((M + 38, y6 + life_h - 70), footer_line(), font=f_body, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
           W - M - 38, y6 + life_h - 64, f_small, DIM)
@@ -1536,7 +1585,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     src_tot = by_source(day, meta_all)
     sources = by_source_task(day, meta_all, top=4)
     stats = session_stats(day, meta_all)
-    series = daily_series(all_rows, days=7, end_day=g8date(day[0][0]))
+    series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     split = load_messages_per_profile(lo_m, hi_m)
@@ -1759,7 +1808,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── 页脚 ───────────────────────────────────────────────────────────────
     d.line((M, H - 46, W - M, H - 46), fill=LINE, width=1)
-    d.text((M, H - 36), fit(daily_quip(), f_small, 1500), font=f_small, fill=MUTED)
+    d.text((M, H - 36), fit(footer_line(), f_small, 1500), font=f_small, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
           W - M, H - 36, f_small, DIM)
@@ -1782,7 +1831,7 @@ def main() -> None:
                     help="输出单张 PNG 用量报表；可选指定保存路径")
     ap.add_argument("--limit", type=int, default=5, help="会话 Top N（默认 5）")
     ap.add_argument("--profile", help="只统计指定 profile（大小写不敏感）")
-    ap.add_argument("--aspect", default="tall", choices=["tall", "16:9", "16:10"],
+    ap.add_argument("--aspect", default=DEFAULT_ASPECT, choices=["tall", "16:9", "16:10"],
                     help="PNG 版式：tall 竖版（默认）/ 16:9 / 16:10 宽屏")
     ap.add_argument("--theme", default="dark", choices=["dark", "light"],
                     help="PNG 配色：dark 暗色（默认）/ light 亮色")
@@ -1795,6 +1844,7 @@ def main() -> None:
     if args.image is not None:
         if args.image:
             path = args.image
+            prune_png_cache(os.path.dirname(os.path.abspath(path)))
         else:
             lo, hi, label = window(args)
             if args.all:

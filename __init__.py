@@ -45,14 +45,14 @@ def _resolve_script() -> Path:
     """报表后端脚本，按序取第一个存在的：
 
     1. ``USAGE_FULL_SCRIPT``（显式覆盖）
-    2. ``$HERMES_HOME/scripts/usage_full.py``（历史上手动安装的位置）
-    3. 插件自带的 ``scripts/usage_full.py``（clone 下来就能跑）
+    2. 插件自带的 ``scripts/usage_full.py`` —— 正本随仓走，测试测的就是它
+    3. ``$HERMES_HOME/scripts/usage_full.py`` —— 只兼容旧装法（那份可能与仓库副本不一致）
     """
     env = os.environ.get("USAGE_FULL_SCRIPT")
     if env:
         return Path(os.path.expanduser(env))
-    for cand in (HERMES_HOME / "scripts" / "usage_full.py",
-                 PLUGIN_DIR / "scripts" / "usage_full.py"):
+    for cand in (PLUGIN_DIR / "scripts" / "usage_full.py",
+                 HERMES_HOME / "scripts" / "usage_full.py"):
         if cand.is_file():
             return cand
     return PLUGIN_DIR / "scripts" / "usage_full.py"
@@ -383,22 +383,24 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
                 remembered_aspect = _remembered_aspect()
                 if remembered_aspect:
                     script_args = [*script_args, "--aspect", remembered_aspect]
-            plain = _run_report(script_args, live_block)
-            if plain.startswith("usagedetails:"):
-                return plain
+            # 纯文本只在出图失败/无 token 时才现算：以前是无条件先跑一遍，
+            # 每次 /usagedetails 白烧一整轮聚合（≈0.9 s）。
+            def plain_report() -> str:
+                return _run_report(script_args, live_block)
+
             date_arg = next((script_args[i+1] for i, x in enumerate(script_args[:-1]) if x == "--date"), None)
             days_arg = next((script_args[i+1] for i, x in enumerate(script_args[:-1]) if x == "--days"), None)
             slug = "all" if "--all" in script_args else date_arg or (f"last{days_arg}d" if days_arg else datetime.now(GMT8).strftime("%Y-%m-%d"))
             image_path = os.path.join(HERMES_HOME, "cache", "usage", f"usage-{slug}-{datetime.now(GMT8):%H%M%S}.png")
             generated = _run_report([*script_args, "--image", image_path], live_block)
             if generated.startswith("usagedetails:") or not os.path.isfile(generated):
-                return plain
+                return plain_report()
             if dry_run:
                 return generated
             token = _read_env_file().get("TELEGRAM_BOT_TOKEN", "")
             if not token:
                 logger.warning("usagedetails: TELEGRAM_BOT_TOKEN 缺失，回落纯文本")
-                return plain
+                return plain_report()
             # 默认发内嵌预览（sendPhoto）；失败再退回原始文件（sendDocument，不压缩）
             ok, detail = _send_image(token, chat_id, thread_id, generated, as_document=False)
             if not ok:
@@ -408,7 +410,7 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
                 logger.debug("usagedetails: PNG 已发送 chat=%s thread=%s", chat_id, thread_id or "-")
                 return None
             logger.warning("usagedetails: 图片上传两次都失败，回落纯文本：%s", detail)
-            return plain
+            return plain_report()
 
     except Exception as exc:
         logger.warning("usagedetails: handler 异常: %s", exc, exc_info=True)

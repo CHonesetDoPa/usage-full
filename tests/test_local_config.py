@@ -27,10 +27,11 @@ def test_without_local_config_defaults_are_neutral(tmp_path, monkeypatch):
     assert mod.theme_of(_args())["bg"] == mod.THEMES["dark"]["bg"]
 
 
-def test_local_config_overrides_title_and_subtitle(tmp_path, monkeypatch):
+def test_local_config_overrides_title_subtitle_and_footer(tmp_path, monkeypatch):
     cfg = _write_cfg(tmp_path, {
         "title": "我的账本",
         "subtitle": "实时 + 聚合",
+        "footer_note": "内部数据，勿外传",
         "quips_file": "",
         "unknown_field": "ignored",
     })
@@ -38,6 +39,8 @@ def test_local_config_overrides_title_and_subtitle(tmp_path, monkeypatch):
     mod = _load(_fixture(tmp_path))
     assert mod.TITLE == "我的账本"
     assert mod.SUBTITLE == "实时 + 聚合"
+    assert mod.footer_line().endswith("内部数据，勿外传")
+    assert mod.footer_line().startswith(mod.daily_quip())
     # 配色不走本地配置：暗/亮两档由 --theme 决定，未知字段一律不进 THEMES
     assert set(mod.THEMES) == {"dark", "light"}
     assert "unknown_field" not in mod.THEMES
@@ -47,6 +50,18 @@ def test_aspect_only_has_three_supported_layouts(tmp_path):
     """版式由 --aspect 的 choices 兜住，本地配置不能注入不存在的版式。"""
     mod = _load(_fixture(tmp_path))
     assert set(mod.ASPECTS) == {"tall", "16:9", "16:10"}
+
+
+def test_local_config_sets_default_aspect(tmp_path, monkeypatch):
+    cfg = _write_cfg(tmp_path, {"aspect": "16:10"})
+    monkeypatch.setenv("USAGE_DETAILS_LOCAL", str(cfg))
+    assert _load(_fixture(tmp_path)).DEFAULT_ASPECT == "16:10"
+
+
+def test_invalid_aspect_falls_back_to_tall(tmp_path, monkeypatch):
+    cfg = _write_cfg(tmp_path, {"aspect": "42:1"})
+    monkeypatch.setenv("USAGE_DETAILS_LOCAL", str(cfg))
+    assert _load(_fixture(tmp_path)).DEFAULT_ASPECT == "tall", "非法版式必须回落，不能画歪"
 
 
 def test_quips_file_replaces_builtin_pool(tmp_path, monkeypatch):

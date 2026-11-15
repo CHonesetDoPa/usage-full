@@ -42,12 +42,12 @@ def load(path: Path, name: str):
 def main() -> int:
     api = load(API, "usage_dashboard_api_test")
 
-    # 1. same source of truth as the command plugin
-    import os
-    home = Path(os.environ.get("HERMES_HOME") or "/opt/data")
+    # 1. same source of truth as the command plugin —— 比的是插件自己解析出来的那个文件，
+    #    不是某个写死的目录（脚本解析顺序改过：插件自带 → $HERMES_HOME/scripts）。
+    plugin = load(PLUGIN / "__init__.py", "usage_plugin_for_api_test")
     check("面板后端读取的脚本 = /usagedetails 的脚本",
-          api.SCRIPT.resolve() == (home / "scripts" / "usage_full.py").resolve(),
-          str(api.SCRIPT))
+          api.SCRIPT.resolve() == plugin.SCRIPT.resolve(),
+          f"{api.SCRIPT} vs {plugin.SCRIPT}")
 
     # 2. routes registered
     paths = {getattr(r, "path", "") for r in api.router.routes}

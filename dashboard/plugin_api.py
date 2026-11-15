@@ -31,13 +31,14 @@ def _default_script() -> Path:
     """The exact file ``/usagedetails`` runs — one source of truth, so the panel and the
     command cannot drift.
 
-    Order: ``USAGE_FULL_SCRIPT`` → ``$HERMES_HOME/scripts/usage_full.py`` → the bundled copy.
+    Order: ``USAGE_FULL_SCRIPT`` → the bundled copy → ``$HERMES_HOME/scripts/usage_full.py``
+    (the latter only for the old install layout).
     """
     env = os.environ.get("USAGE_FULL_SCRIPT")
     if env:
         return Path(os.path.expanduser(env))
-    for cand in (_HOME / "scripts" / "usage_full.py",
-                 _PLUGIN_DIR / "scripts" / "usage_full.py"):
+    for cand in (_PLUGIN_DIR / "scripts" / "usage_full.py",
+                 _HOME / "scripts" / "usage_full.py"):
         if cand.is_file():
             return cand
     return _PLUGIN_DIR / "scripts" / "usage_full.py"
@@ -371,6 +372,27 @@ def _build_report(kind: str, date: Optional[str], limit: int, profile: Optional[
     return report
 
 
+def _prune_cache(directory: Path, keep: int = 40, max_age_days: int = 14) -> int:
+    """面板出图缓存的机会性清理：只动 ``usage-*.png``，失败绝不影响请求。"""
+    try:
+        files = [p for p in directory.glob("usage-*.png") if p.is_file()]
+    except OSError:
+        return 0
+    if len(files) <= keep:
+        return 0
+    removed = 0
+    cutoff = time.time() - max_age_days * 86400
+    for i, path in enumerate(sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)):
+        try:
+            if i < keep and path.stat().st_mtime >= cutoff:
+                continue
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _cached(cache: dict, key: tuple, ttl: float, producer) -> Any:
     now = time.time()
     with _cache_lock:
@@ -453,6 +475,7 @@ def image(window: str = Query("today"), date: Optional[str] = Query(None),
         if not path.is_file():
             raise HTTPException(status_code=500, detail="PNG 渲染失败")
         _remember_choices(theme, aspect)
+        _prune_cache(CACHE_DIR)
         return path
 
     path = _cached(_image_cache, key, IMAGE_TTL, produce)
