@@ -1,0 +1,22 @@
+{
+  "_comment": "复制成 local/config.json 后按需修改；local/ 已被 .gitignore 忽略，git pull 不会冲突。",
+
+  "title": "Hermes Token 用量",
+  "subtitle": "",
+  "footer_note": "",
+  "font": "",
+  "quips_file": "",
+  "aspect": "tall",
+
+  "theme": {
+    "bg": "#0d1118",
+    "panel": "#151b25",
+    "line": "#283243",
+    "ink": "#edf2f8",
+    "muted": "#a8b4c5",
+    "dim": "#738198",
+    "amber": "#f4b544",
+    "green": "#43c995",
+    "blue": "#75a8ff"
+  }
+}

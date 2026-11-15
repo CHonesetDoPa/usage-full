@@ -1,0 +1,163 @@
+# usage-full — Hermes `/usagedetails`
+
+给 Hermes Agent 用的 token 用量报表命令：**`/usagedetails`**。
+
+一条命令出两张账：**本会话实时块**（当前模型 / token / 上下文窗口 / 按类别的预估占用）+ **跨窗口聚合账单**（总量、按 Profile、按类别、按模型、按时段、工具结果体量、会话 Top N）。默认直接发一张 PNG 报表图，`plain` 出纯文本。
+
+## 效果
+
+![示例报表](docs/screenshot.png)
+
+同一份数据还有一块 dashboard 面板（`/usage-details`）：总计、Profile、类别、模型、时段、来源、会话画像、近 7 天趋势，外加一键出图——数字与命令完全同源。
+
+## 安装
+
+把仓库目录放进 Hermes 的插件目录：
+
+```bash
+git clone <仓库地址> usage-full
+ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
+```
+
+`<仓库地址>` 换成你的 Git 服务给出的 clone 地址，GitHub / Gitea / GitLab 都行；不想用 git 的话，把目录直接拷到插件目录再软链也一样。
+
+重启网关（或让插件热重载生效）后，私聊机器人发 `/usagedetails` 即可。
+
+依赖：
+
+- Python 3.10+
+- 出图需要 **Pillow**（`pip install pillow`）；纯文本模式不需要
+- 中文出图需要一个 CJK 字体（见下方「字体」）
+
+## 用法
+
+```
+/usagedetails                       今天（GMT+8，截至此刻）+ 累计至今，PNG
+/usagedetails plain                 纯文本
+/usagedetails all                   全部记账窗口
+/usagedetails days 7                最近 7 天（含今天）
+/usagedetails date 2026-11-01       指定某一天（GMT+8 日界线）
+/usagedetails limit 10              会话 Top N（默认 5）
+/usagedetails profile work          只看一个 profile（默认汇总全部）
+/usagedetails wide                  宽屏 PNG（2560×1600，双栏）
+/usagedetails 16:9                  宽屏 PNG（2560×1440）
+/usagedetails 7                     裸数字等价于 days 7
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| （无） | PNG 图片报表，直发 `sendPhoto` |
+| `image` / `png` | 同上，显式指定 |
+| `plain` / `text` | 纯文本，走网关适配器投递 |
+| `all` | 累计全量 |
+| `days N` / `天 N` / `d N` / 裸数字 | 最近 N 天 |
+| `date YYYY-MM-DD` | 指定某一天 |
+| `limit N` / `top N` | Top 列表长度 |
+| `profile NAME` | 只看一个 profile |
+| `wide` / `16:9` | 宽屏版式 |
+| `help` | 打印帮助 |
+
+**仅限私聊**：群组/论坛话题/频道里调用会被拦下并回一句提示——报表里有你的用量与会话标题，不适合公开贴。
+
+## 数据从哪来
+
+只读 `$HERMES_HOME/state.db`（`mode=ro`，不锁库）：
+
+- `session_model_usage` —— Hermes 自身的逐调用记账（调用数 / 输入 / 输出 / 缓存读 / 缓存写 / 推理 / task / model）
+- `messages` —— 用来统计「工具结果体量」，回答「token 到底被什么撑起来的」
+
+多 profile 会自动发现 `$HERMES_HOME/profiles/*/state.db` 一起汇总，可用 `profile NAME` 收窄。一次调用都没有的 profile 会被跳过，读失败的会在报表里标出来而不是静默吞掉。
+
+口径（与 Hermes 记账一致）：**总 tokens = 读（未命中 input + 缓存读）+ 写（output）**。另外单独给出「非缓存（input+output）」和「缓存写入 / 推理」两项，方便看真实计费面。
+
+## 配置
+
+全部通过环境变量，都有默认值：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `HERMES_HOME` | `~/.hermes` | Hermes 数据目录，脚本从它的 `state.db` 读账 |
+| `USAGE_FULL_SCRIPT` | 插件内 `scripts/usage_full.py` | 报表后端脚本路径（有 `$HERMES_HOME/scripts/` 的旧装法时会优先用那份） |
+| `USAGE_DETAILS_TITLE` | `Hermes Token 用量` | 报表标题 / 图内标题 |
+| `USAGE_DETAILS_FONT` | 自动探测 | 出图字体（TTF/OTF/TTC） |
+| `USAGE_DETAILS_GREETINGS` | 空 | 页脚短句池文件，每行一条，`#` 开头为注释；留空用内置几条 |
+| `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化配置文件路径，见下节；设 `off` 可强制忽略 |
+| `TELEGRAM_BOT_TOKEN` | 读 `$HERMES_HOME/.env` | 直发图片用；缺失时自动回落纯文本 |
+
+### 本地个性化（不进 git）
+
+想把报表改成自己的样子，**不要改代码**——个人内容放本地 JSON，仓库保持干净：
+
+```bash
+cp -r local.example local && $EDITOR local/config.json
+```
+
+`local/` 已在 `.gitignore` 里，所以 `git pull` 更新插件不会覆盖你的配置，你的配置也不会被推到公开仓。
+
+```json
+{
+  "title": "我的账本",
+  "subtitle": "实时 + 聚合",
+  "footer_note": "内部数据，勿外传",
+  "font": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "quips_file": "local/quips.txt",
+  "aspect": "16:10",
+  "theme": { "amber": "#ff8800", "green": "#3ddc97" }
+}
+```
+
+| 字段 | 作用 |
+| --- | --- |
+| `title` | 报表标题 / 图内标题（默认 `Hermes Token 用量`） |
+| `subtitle` | 纯文本报表标题下的一行副标题 |
+| `footer_note` | 页脚落款，拼在每日短句后面 |
+| `font` | 出图字体，等价于 `USAGE_DETAILS_FONT` |
+| `quips_file` | 页脚短句池，每行一条，`#` 注释；同一天固定取同一条 |
+| `aspect` | 默认版式：`tall` / `16:9` / `16:10` |
+| `theme` | 配色覆盖：`bg` `panel` `line` `ink` `muted` `dim` `amber` `green` `blue` |
+
+查找顺序：`USAGE_DETAILS_LOCAL` → `$HERMES_HOME/usage-full.local.json` → `<插件目录>/local/config.json`。未知字段忽略，坏 JSON 只打一行警告并回落默认；`USAGE_DETAILS_LOCAL=off` 可强制忽略全部本地配置（生成干净示例图时用）。
+
+### 字体
+
+中文图形需要 CJK 字形。脚本按序探测：`$USAGE_DETAILS_FONT` → `$HERMES_HOME/fonts/NotoSansSC.ttf` → 常见系统路径（Noto Sans CJK / 思源 / 文泉驿 / PingFang / DejaVu）。都不在时退回 Pillow 内置字体（只覆盖 ASCII，中文会变方块），此时建议装一个：
+
+```bash
+sudo apt install fonts-noto-cjk        # Debian/Ubuntu
+brew install --cask font-noto-sans-sc  # macOS
+# 或者把任意 CJK TTF 丢到 $HERMES_HOME/fonts/NotoSansSC.ttf
+```
+
+## Dashboard 面板
+
+`dashboard/` 是一块挂在 Hermes dashboard 上的面板（`/usage-details`），后端 `plugin_api.py` 直接 import 同一个 `scripts/usage_full.py` 取数，不重复实现聚合，因此面板和命令不可能各算各的账。路由：
+
+- `GET /api/plugins/usage-details/report?window=today|7d|all&limit=N`
+- `GET /api/plugins/usage-details/image?window=...` —— 就是那条 PNG
+- `GET /api/plugins/usage-details/health`
+
+## 兼容性与限制
+
+- 需要 Hermes 的 `pre_gateway_dispatch` 钩子和 `hermes_cli.commands.COMMAND_REGISTRY`。这两处都是**私有接口**，Hermes 大版本升级后请先跑测试。
+- 「本会话实时块」直接调用上游 `gateway.slash_commands_status` 的渲染函数（不复刻，避免字段漂移）；上游改名时该块会静默省略，报表其余部分照常出。
+- 忙碌态（会话正在跑）也能用：插件把命令注入 `COMMAND_REGISTRY`，让适配器走 bypass 分支，再由 `pre_gateway_dispatch` 接管。不注入的话，忙碌时发来的命令会被当成「插话」打断当前轮次。
+- `/usage` 菜单槽位替换不在本仓库——想用 `/usagedetails` 顶掉菜单里的 `/usage`，装一个独立的菜单插件即可；不装也能正常用命令。
+
+## 测试
+
+```bash
+pip install pytest pillow
+python -m pytest tests -q
+```
+
+`tests/test_busy_path.py` 打的是 Hermes 自己的判定函数，需要 Hermes 源码可导入：
+
+```bash
+HERMES_REPO=/path/to/hermes python tests/test_busy_path.py
+```
+
+没有源码树时该文件会自动跳过（不算失败）。
+
+## License
+
+CC0 1.0 Universal —— 公共领域贡献，随便用、随便改、不用署名。见 [LICENSE](LICENSE)。
