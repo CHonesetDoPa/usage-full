@@ -1122,12 +1122,13 @@ THEMES = {
         ink="#edf2f8", muted="#a8b4c5", dim="#738198",
         amber="#f4b544", green="#43c995", blue="#75a8ff",
         bubble="#1b2331", track="#222c3a", bar2="#7d6431", bar2b="#8b6a32",
+        axis="#3b4b60",
     ),
     "light": dict(
-        bg="#f2f5fa", panel="#ffffff", line="#d9e0ea",
-        ink="#10151c", muted="#445065", dim="#5f6d80",
-        amber="#a1670a", green="#0a7f56", blue="#2563c9",
-        bubble="#eaf0f9", track="#e4eaf3", bar2="#dcb96e", bar2b="#c8a359",
+        bg="#f2f5fa", panel="#ffffff", line="#c6d1e0", axis="#9fadc2",
+        ink="#10151c", muted="#39445a", dim="#55637a",
+        amber="#a1670a", green="#0a7f56", blue="#2058b8",
+        bubble="#e8eff9", track="#e6edf7", bar2="#c9963f", bar2b="#b98c38",
     ),
 }
 
@@ -1314,7 +1315,9 @@ def render_image(rows, all_rows, args, path: str) -> str:
             d.rounded_rectangle((x, y, x + fw, y + h), h // 2, fill=color)
 
     def rtext(txt, x_right, y, fnt, fill):
-        d.text((int(x_right - d.textlength(txt, font=fnt)), int(y)), txt, font=fnt, fill=fill)
+        # anchor="ra" 让右边缘落在整数边界上：靠 textlength 自己减宽度会因为
+        # 小数进位，同一列里的数字右缘差 1px，看着就是「没对齐」。
+        d.text((int(x_right), int(y)), txt, font=fnt, fill=fill, anchor="ra")
 
     def fit(txt, fnt, max_w):
         """按像素宽度截断并在末尾加省略号 —— 中文按字数截断会切词。"""
@@ -1373,11 +1376,11 @@ def render_image(rows, all_rows, args, path: str) -> str:
             d.text((int(bx + bw / 2 - d.textlength(lbl, font=f_small) / 2), int(py + ph - bh - 32)),
                    lbl, font=f_small, fill=AMBER if val == vmax else MUTED)
         else:
-            d.line((bx, py + ph - 4, bx + bw, py + ph - 4), fill=LINE, width=4)
+            d.line((bx, py + ph - 4, bx + bw, py + ph - 4), fill=TH["axis"], width=4)
         dl = day_iso[5:]
         d.text((int(bx + bw / 2 - d.textlength(dl, font=f_small) / 2), int(py + ph + 18)),
                dl, font=f_small, fill=DIM if i < len(series) - 1 else AMBER)
-    d.line((px, py + ph + 4, px + pw, py + ph + 4), fill=LINE, width=2)
+    d.line((px, py + ph + 4, px + pw, py + ph + 4), fill=TH["axis"], width=2)
 
     # ── 按类别 / 按来源 ────────────────────────────────────────────────────
     card(x1, y2, colw, row2_h, "按类别", "token 消耗 · 读（缓存+未命中）+ 写 · 占全天")
@@ -1385,8 +1388,8 @@ def render_image(rows, all_rows, args, path: str) -> str:
         aa, yy = agg(rs), y2 + 114 + i * 75
         d.text((x1 + 38, yy), fit(name, f_label, colw - 38 - 200), font=f_label, fill=INK)
         rtext(fmt(io(aa)), x1 + colw - 38, yy, f_label, AMBER)
-        d.text((x1 + 38, yy + 34), f"占 {pct(io(aa), total)} · {fmt(aa[0])} 次",
-               font=f_small, fill=DIM)
+        d.text((x1 + 38, yy + 34), f"占 {pct(io(aa), total)}", font=f_small, fill=DIM)
+        rtext(f"{fmt(aa[0])} 次", x1 + 250, yy + 34, f_small, DIM)
         bar(x1 + 38, yy + 64, colw - 76, 7, share(io(aa), total), AMBER)
 
     card(x2, y2, colw, row2_h, "按来源 × 类别", "谁在点火 · 条长 √ 刻度 · 占全天")
@@ -1395,8 +1398,8 @@ def render_image(rows, all_rows, args, path: str) -> str:
         yy = y2 + 114 + i * 75
         d.text((x2 + 38, yy), fit(str(src_name), f_label, colw - 38 - 220), font=f_label, fill=INK)
         rtext(fmt(tk), x2 + colw - 38, yy, f_label, AMBER)
-        d.text((x2 + 38, yy + 34), f"占 {pct(tk, total)} · {fmt(calls)} 次",
-               font=f_small, fill=DIM)
+        d.text((x2 + 38, yy + 34), f"占 {pct(tk, total)}", font=f_small, fill=DIM)
+        rtext(f"{fmt(calls)} 次", x2 + 250, yy + 34, f_small, DIM)
         bar(x2 + 38, yy + 64, colw - 76, 7, sqrt_share(tk, smax), BLUE)
     d.line((x2 + 38, y2 + row2_h - 74, x2 + colw - 38, y2 + row2_h - 74), fill=LINE, width=1)
     _stk = sum(tk for _s, _c, tk in src_tot) or 1
@@ -1412,11 +1415,14 @@ def render_image(rows, all_rows, args, path: str) -> str:
         _t = tag + str(s.get("title") or sid_label(s["sid"]))
         d.text((x1 + 38, yy), fit(_t, f_label, colw - 38 - 200), font=f_label, fill=INK)
         rtext(fmt(s["total"]), x1 + colw - 38, yy, f_label, AMBER)
-        d.text((x1 + 38, yy + 34),
-               fit(f"占 {pct(s['total'], total)} · {s['calls']} 次 · "
-                   f"{hhmm(s['first'])}→{hhmm(s['last'])} · {s['task']} · 命中 {hit(s['cache'], s['input']):.0f}%",
-                   f_small, colw - 76),
-               font=f_small, fill=DIM)
+        # 元信息拆成固定列：占比 / 次数 / 时段 / 分支 / 命中，各列起点一致，
+        # 不然每行数字位数一变，「次」「→」就像被风吹歪（2026-11-15 CH 指出）。
+        _my = yy + 34
+        d.text((x1 + 38, _my), f"占 {pct(s['total'], total)}", font=f_small, fill=DIM)
+        rtext(f"{fmt(s['calls'])} 次", x1 + 250, _my, f_small, DIM)
+        d.text((x1 + 270, _my), f"{hhmm(s['first'])}→{hhmm(s['last'])}", font=f_small, fill=DIM)
+        d.text((x1 + 600, _my), fit(str(s['task']), f_small, 200), font=f_small, fill=DIM)
+        rtext(f"命中 {hit(s['cache'], s['input']):.0f}%", x1 + colw - 38, _my, f_small, DIM)
 
     card(x2, y3, colw, lower_h, "工具结果体量", f"messages 字符数 · 占比 · 前 {_per_tool} 条 + 其他")
     yy = y3 + 112
@@ -1431,14 +1437,16 @@ def render_image(rows, all_rows, args, path: str) -> str:
             for name, cnt, chars in ts:
                 d.text((x2 + 38, yy), fit(str(name), f_label, colw - 38 - 220), font=f_label, fill=INK)
                 rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
-                d.text((x2 + 38, yy + 34), f"{fmt(cnt)} 条 · 占 {pct(chars, tchars)}", font=f_small, fill=DIM)
+                rtext(f"{fmt(cnt)} 条", x2 + 240, yy + 34, f_small, DIM)
+                rtext(f"占 {pct(chars, tchars)}", x2 + colw - 38, yy + 34, f_small, DIM)
                 yy += 75
     else:
         tchars = sum(x[2] for x in tools) or 1
         for name, cnt, chars in tools:
             d.text((x2 + 38, yy), fit(name, f_label, colw - 38 - 220), font=f_label, fill=INK)
             rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
-            d.text((x2 + 38, yy + 34), f"{fmt(cnt)} 条 · 占 {pct(chars, tchars)}", font=f_small, fill=DIM)
+            rtext(f"{fmt(cnt)} 条", x2 + 240, yy + 34, f_small, DIM)
+            rtext(f"占 {pct(chars, tchars)}", x2 + colw - 38, yy + 34, f_small, DIM)
             yy += 75
 
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
@@ -1450,7 +1458,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
         d.text((c_tok, yy), fmt(io(aa)), font=f_value, fill=INK)
         d.text((c_pct, yy + 4), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED)
         bar(c_bar, yy + 10, 220, 12, share(io(aa), total), BLUE)
-        d.text((c_call, yy + 4), f"{fmt(aa[0])} 次", font=f_small, fill=MUTED)
+        rtext(f"{fmt(aa[0])} 次", c_call + 130, yy + 4, f_small, MUTED)
         d.text((c_hit, yy + 4), f"命中 {share(aa[3], aa[1] + aa[3]):.0f}%", font=f_small, fill=GREEN)
         d.text((c_rs, yy + 4), f"思考 {share(aa[5], aa[2]):.0f}%", font=f_small, fill=BLUE)
 
@@ -1501,21 +1509,24 @@ def render_image(rows, all_rows, args, path: str) -> str:
         hl = f"{hour:02d}"
         d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(plot_y + plot_h + 18)),
                hl, font=f_small, fill=DIM)
-    d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=LINE, width=2)
+    d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=TH["axis"], width=2)
 
     card(M, y6, W - 2 * M, life_h, "累计至今", "全部记账窗口")
+    def _life_num_t(n) -> str:
+        return compact(n) if n >= 1_000_000 else fmt(n)
+
     vals = [
-        ("调用次数", fmt(lifetime[0])),
-        ("总 tokens", fmt(io(lifetime))),
-        ("非缓存", fmt(io_billed(lifetime))),
-        ("推理", fmt(lifetime[5])),
+        ("调用次数", _life_num_t(lifetime[0])),
+        ("总 tokens", _life_num_t(io(lifetime))),
+        ("非缓存", _life_num_t(io_billed(lifetime))),
+        ("推理", _life_num_t(lifetime[5])),
         ("覆盖天数", f"{len({g8date(r[0]) for r in all_rows})} 天"),
     ]
     iw = (W - 2 * M - 76) // 5
     for i, (name, value) in enumerate(vals):
         x = M + 38 + i * iw
         d.text((x, y6 + 104), name, font=f_small, fill=MUTED)
-        d.text((x, y6 + 144), value, font=f_value, fill=INK)
+        rtext(fit(value, f_value, iw - 20), x + iw - 24, y6 + 144, f_value, INK)
     d.line((M + 38, y6 + life_h - 84, W - M - 38, y6 + life_h - 84), fill=LINE, width=1)
     d.text((M + 38, y6 + life_h - 70), footer_line(), font=f_body, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
@@ -1630,7 +1641,9 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
             d.rounded_rectangle((x, y, x + fw, y + h), h // 2, fill=color)
 
     def rtext(txt, x_right, y, fnt, fill):
-        d.text((int(x_right - d.textlength(txt, font=fnt)), int(y)), txt, font=fnt, fill=fill)
+        # anchor="ra" 让右边缘落在整数边界上：靠 textlength 自己减宽度会因为
+        # 小数进位，同一列里的数字右缘差 1px，看着就是「没对齐」。
+        d.text((int(x_right), int(y)), txt, font=fnt, fill=fill, anchor="ra")
 
     def fit(txt, fnt, max_w):
         txt = str(txt)
@@ -1655,7 +1668,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     d.text((M + 48, 187), fit(_insight_w, f_body, W - 2 * M - 96), font=f_body, fill=INK)
 
     # ── KPI 通栏 ───────────────────────────────────────────────────────────
-    kpi_y, kpi_h = 246, 176
+    kpi_y, kpi_h = 232, 190
     kpis = [
         ("总 tokens", fmt(total), AMBER, delta_txt(total, io(_yest_w) if _yest_w else None)),
         ("模型调用", fmt(a[0]), BLUE, delta_txt(a[0], _yest_w[0] if _yest_w else None)),
@@ -1670,7 +1683,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     for i, (name, value, color, sub) in enumerate(kpis):
         x = M + i * (kw + GAP)
         card(x, kpi_y, kw, kpi_h, name)
-        d.text((x + 30, kpi_y + 92), value, font=f_kpi, fill=color)
+        d.text((x + 30, kpi_y + 74), value, font=f_kpi, fill=color)
         d.text((x + 30, kpi_y + 150), fit(sub, f_small, kw - 60), font=f_small,
                fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
@@ -1678,9 +1691,12 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     inner = W - 2 * M
     b1_y = kpi_y + kpi_h + GAP
     b3_h = max(96 + 34 * max(0, max(len(tasks), len(sources)) - 1) + 56, 204)
-    free = H - b1_y - 88   # 底部留出页脚线与问候语的位置
-    b1_h = (free - b3_h - 2 * GAP) // 2
-    b2_h = free - b3_h - 2 * GAP - b1_h
+    free = H - b1_y - 70   # 底部留出页脚线与问候语的位置
+    ROW_H = 58             # 会话卡一行：标题 + 详情 + 呼吸
+    _remain = free - b3_h - 2 * GAP
+    # 第二排按内容要高度（最多 4 条会话），但不能把趋势图压到没法看（≥210）
+    b2_h = max(320, min(_remain - 210, 112 + ROW_H * max(1, min(len(tops), 4))))
+    b1_h = _remain - b2_h
     b2_y = b1_y + b1_h + GAP
     b3_y = b2_y + b2_h + GAP
 
@@ -1702,11 +1718,11 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
             d.text((int(bx + bw / 2 - d.textlength(lbl, font=f_small) / 2), int(plot_y + plot_h - bh - 32)),
                    lbl, font=f_small, fill=AMBER if val == vmax else MUTED)
         else:
-            d.line((bx, plot_y + plot_h - 3, bx + bw, plot_y + plot_h - 3), fill=LINE, width=4)
+            d.line((bx, plot_y + plot_h - 3, bx + bw, plot_y + plot_h - 3), fill=TH["axis"], width=4)
         dl = day_iso[5:]
         d.text((int(bx + bw / 2 - d.textlength(dl, font=f_small) / 2), int(plot_y + plot_h + 14)),
                dl, font=f_small, fill=DIM if i < len(series) - 1 else AMBER)
-    d.line((plot_x, plot_y + plot_h + 4, plot_x + plot_w, plot_y + plot_h + 4), fill=LINE, width=2)
+    d.line((plot_x, plot_y + plot_h + 4, plot_x + plot_w, plot_y + plot_h + 4), fill=TH["axis"], width=2)
 
     # ── B1 右：时段分布 ────────────────────────────────────────────────────
     hw = inner - tw - GAP
@@ -1729,48 +1745,84 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
                hl, font=f_small, fill=DIM)
 
     # ── B2：会话 / 工具 / 模型 ─────────────────────────────────────────────
+    # 宽版画布高度固定，三张卡共用 b2_h。这里的原则：宁可少列几条，也不许把行距
+    # 压到两行字叠在一起、或者让最后一行被卡片下沿切掉（2026-11-15 实测就有）。
     w_sess, w_tool = 680, 640
     w_mod = inner - w_sess - w_tool - 2 * GAP
+    _room = max(1, (b2_h - 112) // ROW_H)
+    tops = tops[:_room]
+    rh = max(ROW_H, min(78, (b2_h - 112) // max(1, len(tops))))
     card(M, b2_y, w_sess, b2_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title")
-    rh = max(48, min(76, (b2_h - 122) // max(1, len(tops))))
     for i, s in enumerate(tops):
         yy = int(b2_y + 100 + i * rh)
         tag = "" if s.get("profile") == "default" else f"{s.get('profile')}:"
-        d.text((M + 30, yy), fit(tag + str(s.get("title") or sid_label(s["sid"])), f_label, w_sess - 260),
+        _num = f"{fmt(s['total'])} · {pct(s['total'], total, 0)}"
+        _num_w = d.textlength(_num, font=f_label)
+        d.text((M + 30, yy),
+               fit(tag + str(s.get("title") or sid_label(s["sid"])),
+                   f_label, w_sess - 60 - _num_w - 18),
                font=f_label, fill=INK)
-        rtext(f"{fmt(s['total'])} · {pct(s['total'], total, 0)}", M + w_sess - 30, yy, f_label, AMBER)
+        rtext(_num, M + w_sess - 30, yy, f_label, AMBER)
         _t1 = hhmm(s["first"]).split(" ")[-1]
         _t2 = hhmm(s["last"]).split(" ")[-1]
-        d.text((M + 30, yy + 32), f"{_t1}→{_t2}  ·  {s['calls']} 次  ·  命中 {hit(s['cache'], s['input']):.0f}%",
-               font=f_small, fill=DIM)
+        d.text((M + 30, yy + 32), f"{_t1}→{_t2}", font=f_small, fill=DIM)
+        rtext(f"{fmt(s['calls'])} 次", M + 330, yy + 32, f_small, DIM)
+        rtext(f"命中 {hit(s['cache'], s['input']):.0f}%", M + w_sess - 30, yy + 32, f_small, DIM)
 
     tx = M + w_sess + GAP
-    card(tx, b2_y, w_tool, b2_h, "工具结果体量", f"按 profile · 前 {_per_tool} · 条长 √")
-    yy = int(b2_y + 100)
-    gmax = max([c for _l, c, _ts in split_rows], default=1) or 1
-    _nlines = sum(len(ts) for _l, _c, ts in split_rows) or 1
-    tstep = max(24, min(32, (b2_h - 100 - 60 * len(split_rows)) // _nlines))
+    # 工具卡：按可用高度裁行；「其他 N 种」这行优先保住，普通行先让位
+    _avail = b2_h - 100 - 34
+    _multi = len(split_rows) > 1
+    _fitted, _used = [], 0
     for lbl, tchars, ts in split_rows:
+        _hdr = 54 if _multi else 0
+        _tail = [r for r in ts if str(r[0]).startswith("其他")]
+        _plain = [r for r in ts if not str(r[0]).startswith("其他")]
+        _slots = max(0, (_avail - _used - _hdr - 27 * len(_tail)) // 27)
+        _keep = _plain[:_slots] + _tail
+        if not _keep and not _hdr:
+            break
+        _fitted.append((lbl, tchars, _keep))
+        _used += _hdr + 27 * len(_keep) + 6
+    split_rows = _fitted
+    card(tx, b2_y, w_tool, b2_h, "工具结果体量", f"按 profile · 前 {_per_tool} 条 · 条长 √")
+    yy = int(b2_y + 100)
+    _y_limit = b2_y + b2_h - 14        # 最后一行的底线：文字底边不许越这里
+    gmax = max([c for _l, c, _ts in split_rows], default=1) or 1
+    for lbl, tchars, ts in split_rows:
+        if yy + 20 > _y_limit:
+            break
         d.text((tx + 30, yy), fit(lbl, f_label, 200), font=f_label, fill=BLUE)
         rtext(f"{fmt(tchars)} · {pct(tchars, _tool_all_w, 0)}", tx + w_tool - 30, yy, f_label, AMBER)
         bar(tx + 30, yy + 32, w_tool - 60, 6, sqrt_share(tchars, gmax), BLUE)
         yy += 52
         for name, cnt, chars in ts:
-            d.text((tx + 50, yy), fit(name, f_small, w_tool - 60 - 240), font=f_small, fill=INK)
-            rtext(f"{fmt(cnt)} 条 · {fmt(chars)}", tx + w_tool - 30, yy, f_small, MUTED)
-            yy += tstep
-        yy += 8
+            if yy + 24 > _y_limit:
+                break
+            d.text((tx + 50, yy), fit(name, f_small, w_tool - 60 - 250), font=f_small, fill=INK)
+            rtext(f"{fmt(cnt)} 条", tx + w_tool - 190, yy, f_small, MUTED)
+            rtext(fmt(chars), tx + w_tool - 30, yy, f_small, MUTED)
+            yy += 27
+        yy += 6
 
     mx = tx + w_tool + GAP
-    card(mx, b2_y, w_mod, b2_h, "模型 / 通道", "tokens · 占比% · 调用 · 缓存命中% · 思考占输出%")
+    MR_H = 42
+    _mroom = max(1, (b2_h - 120) // MR_H)
+    models = models[:_mroom]
+    card(mx, b2_y, w_mod, b2_h, "模型 / 通道", "")
     c_tok, c_pct, c_call, c_hit = mx + 590, mx + 690, mx + 800, mx + 900
-    mr = max(38, min(74, (b2_h - 138) // max(1, len(models))))
+    # 列头贴着各自的数据列右缘：比一整串小字塞在标题下面好认
+    for _lbl, _xr in (("tokens", c_tok), ("占比", c_pct), ("调用", c_call),
+                      ("命中", c_hit), ("思考", mx + w_mod - 30)):
+        rtext(_lbl, _xr, b2_y + 70, f_small, DIM)
+    mr = max(MR_H, min(74, (b2_h - 150) // max(1, len(models))))
     for i, (name, rs) in enumerate(models):
-        aa, yy = agg(rs), int(b2_y + 100 + i * mr)
-        d.text((mx + 30, yy), fit(name, f_row, c_tok - mx - 150), font=f_row, fill=INK)
+        aa, yy = agg(rs), int(b2_y + 108 + i * mr)
+        d.text((mx + 30, yy), fit(name, f_row, c_tok - mx - 210), font=f_row, fill=INK)
         rtext(fmt(io(aa)), c_tok, yy, f_row, INK)
         rtext(f"{share(io(aa), total):.0f}%", c_pct, yy, f_row, MUTED)
-        rtext(f"{fmt(aa[0])} 次", c_call, yy, f_row, MUTED)
+        rtext(fmt(aa[0]), c_call, yy, f_row, MUTED)
+        d.text((c_call + 8, yy), "次", font=f_small, fill=MUTED)
         rtext(f"{share(aa[3], aa[1] + aa[3]):.0f}%", c_hit, yy, f_row, GREEN)
         rtext(f"{share(aa[5], aa[2]):.0f}%", mx + w_mod - 30, yy, f_row, BLUE)
 
@@ -1781,22 +1833,30 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     for i, (name, rs) in enumerate(tasks):
         aa, yy = agg(rs), int(b3_y + 96 + i * 34)
         d.text((M + 30, yy), fit(name, f_row, 300), font=f_row, fill=INK)
-        rtext(f"{fmt(io(aa))}  {share(io(aa), total):.0f}%", M + w_cat - 30, yy, f_row, AMBER)
+        rtext(fmt(io(aa)), M + w_cat - 110, yy, f_row, AMBER)
+        rtext(f"{share(io(aa), total):.0f}%", M + w_cat - 30, yy, f_row, MUTED)
 
     sx = M + w_cat + GAP
     card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火")
     smax = max([tk for _s, _c, tk in sources], default=1) or 1
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = int(b3_y + 96 + i * 34)
-        d.text((sx + 30, yy), fit(src_name, f_row, 220), font=f_row, fill=INK)
-        rtext(f"{fmt(tk)} · {fmt(calls)} 次 · {pct(tk, total, 0)}", sx + w_src - 30, yy, f_row, AMBER)
+        d.text((sx + 30, yy), fit(src_name, f_row, 260), font=f_row, fill=INK)
+        rtext(fmt(tk), sx + w_src - 250, yy, f_row, AMBER)
+        rtext(f"{fmt(calls)} 次", sx + w_src - 110, yy, f_row, MUTED)
+        rtext(pct(tk, total, 0), sx + w_src - 30, yy, f_row, MUTED)
 
     lx = sx + w_src + GAP
     card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口")
     lw = (w_life - 60) // 3
+    def _life_num(n) -> str:
+        """大数字收成 4.6B / 242M，六宫格才不会因为位数不同显得参差。"""
+        return compact(n) if n >= 1_000_000 else fmt(n)
+
     lvals = [
-        ("调用次数", fmt(lifetime[0])), ("总 tokens", fmt(io(lifetime))), ("非缓存", fmt(io_billed(lifetime))),
-        ("推理", fmt(lifetime[5])), ("覆盖天数", f"{len({g8date(r[0]) for r in all_rows})} 天"),
+        ("调用次数", _life_num(lifetime[0])), ("总 tokens", _life_num(io(lifetime))),
+        ("非缓存", _life_num(io_billed(lifetime))),
+        ("推理", _life_num(lifetime[5])), ("覆盖天数", f"{len({g8date(r[0]) for r in all_rows})} 天"),
         ("会话数", f"{stats['count']}"),
     ]
     for i, (name, value) in enumerate(lvals):
@@ -1804,7 +1864,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         x = lx + 30 + col * lw
         yy = int(b3_y + 92 + row * 56)
         d.text((x, yy), name, font=f_small, fill=MUTED)
-        d.text((x, yy + 26), fit(value, f_row, lw - 12), font=f_row, fill=INK)
+        rtext(fit(value, f_row, lw - 24), x + lw - 16, yy + 26, f_row, INK)
 
     # ── 页脚 ───────────────────────────────────────────────────────────────
     d.line((M, H - 46, W - M, H - 46), fill=LINE, width=1)
@@ -1836,6 +1896,13 @@ def main() -> None:
     ap.add_argument("--theme", default="dark", choices=["dark", "light"],
                     help="PNG 配色：dark 暗色（默认）/ light 亮色")
     args = ap.parse_args()
+
+    if args.date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
+        print(f"date 要用 YYYY-MM-DD（例如 2026-11-01），收到的是「{args.date}」", file=sys.stderr)
+        raise SystemExit(2)
+    if args.days is not None and args.days < 1:
+        print("days 至少是 1", file=sys.stderr)
+        raise SystemExit(2)
 
     rows = load_rows(profile=args.profile)
     if not rows:

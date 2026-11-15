@@ -24,7 +24,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-HERMES_HOME = Path(os.environ.get("HERMES_HOME") or "/opt/data")
+HERMES_HOME = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
 DB_PATH = HERMES_HOME / "state" / "tool_calls.sqlite"
 HUSK_DB = HERMES_HOME / "husk" / "telemetry.sqlite"
 

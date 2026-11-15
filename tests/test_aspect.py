@@ -27,8 +27,10 @@ def spy(monkeypatch):
 
     def wrapper(self, xy, text, *a, **k):
         font = k.get("font")
+        anchor = k.get("anchor", "la")     # 右对齐（ra）的文本要按锚点换算，否则量到画布外
         try:
-            rec.append({"x": float(xy[0]), "w": self.textlength(str(text), font=font),
+            box = self.textbbox((xy[0], xy[1]), str(text), font=font, anchor=anchor)
+            rec.append({"x": float(box[0]), "w": float(box[2] - box[0]),
                         "size": getattr(font, "size", 0), "t": str(text)})
         except Exception:
             pass

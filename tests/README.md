@@ -17,11 +17,12 @@ python -m pytest tests -q
 | `test_dimensions.py` | 报表维度契约：会话元数据、工具结果体量、时段、profile 汇总 |
 | `test_profiles.py` | 多 profile 发现与合并（`profiles/*/state.db`），总数 = 各库之和 |
 | `test_image_report.py` | PNG 真出图（尺寸、无边、模式）与命令模式回归 |
-| `test_layout.py` | 版面几何门禁：任何文字不越过左右留白 |
+| `test_layout.py` | 版面几何门禁：任何文字不越过整图的左右留白 |
 | `test_aspect.py` | 竖版 / 16:9 / 16:10 三种版式的画布尺寸 |
 | `test_trend_window.py` | 近 7 天趋势的末日 = 窗口最后一天（PNG 与纯文本同口径） |
 | `test_local_config.py` | 本地个性化层：标题/副标题/落款/短句池/默认版式，坏 JSON 只警告 |
 | `test_cache_and_sync.py` | 缓存清理，以及「旧装法副本不许和仓库正本漂移」 |
+| `test_layout_overflow.py` | 版面越界门禁：3 种版式 × 2 套配色，逐段文字对比所属卡片矩形 |
 | `test_quip.py` | 页脚短句池的 emoji 清洗（默认打仓库自带示例池） |
 | `test_dashboard_api.py` | 面板后端与命令必须读同一个脚本，聚合能对上总数 |
 | `test_busy_path.py` | 忙碌态命令接管（需要能 import 到 Hermes 自己的 `hermes_cli`） |
