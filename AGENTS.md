@@ -49,7 +49,6 @@ cd usage-full && ./install.sh            # 软链到 $HERMES_HOME/plugins/usage-
 | `USAGE_DETAILS_TITLE` / `USAGE_DETAILS_FONT` / `USAGE_DETAILS_GREETINGS` | 空 | 覆盖标题 / 字体 / 短句池 |
 | `USAGE_FULL_TZ` | `Asia/Shanghai` | 时区（IANA 名）；日界线与全部时间标签跟随 |
 | `USAGE_FULL_ATTRIB` | `split` | 日内归属口径：`split` 按消息密度分摊 / `session` 整行归起始日 |
-| `USAGE_HUSK_DB` | `$HERMES_HOME/husk/telemetry.sqlite` | HUSK 压缩账本；缺文件时「浪费与异常」少了 HUSK 那行，其余照常 |
 
 ## 改个性化内容
 

@@ -379,10 +379,6 @@
     var anom = data.anomaly || {};
     var attr = data.attribution || {};
     var wasteLines = [];
-    if (waste.husk) {
-      wasteLines.push(["HUSK 压缩", int(waste.husk.calls) + " 次 · 原始 ≈" + compact(waste.husk.raw_tokens) +
-        " tok · 压掉 ≈" + compact(waste.husk.saved_tokens) + "（" + pct(waste.husk.save_share) + "）"]);
-    }
     if (waste.repeats && waste.repeats.rows && waste.repeats.rows.length) {
       wasteLines.push(["重复调用", "同参数 ≥3 次 " + waste.repeats.rows.length + " 组 · 冗余 " +
         int(waste.repeats.repeat_calls) + " 次 · " +

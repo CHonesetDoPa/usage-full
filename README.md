@@ -131,7 +131,6 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 | `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化配置文件路径，见下节；设 `off` 可强制忽略 |
 | `USAGE_FULL_TZ` | `Asia/Shanghai` | 时区（IANA 名），日界线与所有时间标签跟着变 |
 | `USAGE_FULL_ATTRIB` | `split` | 日内归属口径：`split` 分摊 / `session` 旧口径 |
-| `USAGE_HUSK_DB` | `$HERMES_HOME/husk/telemetry.sqlite` | HUSK 压缩账本（决定「浪费与异常」有没有 HUSK 那行） |
 | `TELEGRAM_BOT_TOKEN` | 读 `$HERMES_HOME/.env` | 直发图片用；缺失时自动回落纯文本 |
 
 ### 本地个性化（不进 git）

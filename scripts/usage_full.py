@@ -1080,11 +1080,8 @@ def skill_calls(lo: float, hi: float, top: int = 8) -> dict:
 
 
 # --------------------------------------------------------------------------
-# 新维度：异常检测 / 重复调用 / HUSK 节省 / review 成本 / 结构化报告
+# 新维度：异常检测 / 重复调用 / 未命中归因 / review 成本 / 结构化报告
 # --------------------------------------------------------------------------
-
-_HUSK_DB = os.path.join(HERE, "husk", "telemetry.sqlite")
-
 
 def daily_p90(all_rows, days: int = 14, exclude_iso: str | None = None) -> tuple[float, int]:
     """近 N 天（默认排除窗口末日）每日总量的 p90 —— 用来判断今天是不是异常高。
@@ -1173,38 +1170,6 @@ def tool_repeats(lo: float, hi: float, profile=None, top: int = 6,
     return out
 
 
-def husk_stats(lo: float, hi: float) -> dict | None:
-    """HUSK 压缩账本：这些工具结果本来多大、压掉多少、平均花多久。
-
-    报表里这块回答的是「省下来的钱有多少」——和「花了多少」是两个问题。
-    """
-    path = os.environ.get("USAGE_HUSK_DB") or _HUSK_DB
-    if not os.path.isfile(path):
-        return None
-    try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        try:
-            row = con.execute(
-                "SELECT COUNT(*), COALESCE(SUM(raw_tokens),0), COALESCE(SUM(saved_tokens),0), "
-                "COALESCE(SUM(CASE WHEN status='compressed' THEN 1 ELSE 0 END),0), "
-                "COALESCE(AVG(duration_ms),0) "
-                "FROM tool_result_calls WHERE ts >= COALESCE(?, -1e18) AND ts < COALESCE(?, 1e18)",
-                (lo if lo != float("-inf") else None, hi if hi != float("inf") else None),
-            ).fetchone()
-        finally:
-            con.close()
-    except sqlite3.Error:
-        return None
-    if not row or not row[0]:
-        return None
-    calls, raw, saved, compressed, dur = row
-    return {
-        "calls": calls, "raw_tokens": int(raw), "saved_tokens": int(saved),
-        "compressed": int(compressed), "avg_ms": float(dur or 0),
-        "save_share": (saved / raw * 100.0) if raw else 0.0,
-    }
-
-
 def review_budget(day) -> dict:
     """background_review 的成本与「值不值」的判据。
 
@@ -1256,13 +1221,6 @@ def waste_lines(lo: float, hi: float, day, all_rows, tchars: int = 0,
     a = agg(day)
     tot = io(a)
     L = ["", "【浪费与异常】 花掉的另一面"]
-    hs = husk_stats(lo, hi)
-    if hs:
-        L.append(
-            f"  HUSK 压缩 {fmt(hs['calls'])} 次 · 原始 ≈{fmt(hs['raw_tokens'])} tok"
-            f" · 压掉 ≈{fmt(hs['saved_tokens'])} tok（{hs['save_share']:.1f}%）"
-            f" · 平均工具耗时 {hs['avg_ms'] / 1000:.1f}s"
-        )
     if kind != "all":
         rp = tool_repeats(lo, hi, profile=profile)
         if rp.get("rows"):
@@ -1292,7 +1250,7 @@ def waste_lines(lo: float, hi: float, day, all_rows, tchars: int = 0,
             f"  异常判据 今日 {fmt(tot)} = 近 {an['days']} 天 p90 的 {an['ratio']:.2f}×"
             f"（p90 {fmt(an['p90'])}）→ {flag}"
         )
-    return L if len(L) > 2 else []
+    return L if len(L) > 1 else []
 
 
 def _report_args(kind: str, date_iso, limit: int, profile):
@@ -1474,11 +1432,8 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
     }
     report["skills"] = skills_block(lo, hi)
 
-    # 浪费侧：HUSK 省了多少、同一文件被反复读了几次、review 贵不贵
+    # 浪费侧：同一调用被重复了几次、未命中是不是工具输出撑起来的、review 贵不贵
     waste: dict = {}
-    hs = husk_stats(lo, hi)
-    if hs:
-        waste["husk"] = hs
     if kind != "all":
         rp = tool_repeats(lo, hi, profile=profile)
         if rp["calls"]:
@@ -1749,7 +1704,7 @@ def render_plain(rows, all_rows, args) -> str:
             L.append(f"  {prof}: 合计 {fmt(tchars)} 字符")
             for name, n, chars in tools[:5]:
                 L.append(f"    {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符")
-    # 浪费与异常（HUSK 省了多少 / 重复调用 / review 成本 / 异常判据）
+    # 浪费与异常（重复调用 / 未命中 vs 工具输出 / review 成本 / 异常判据）
     L.extend(waste_lines(lo, hi, day, all_rows, tchars=tool_chars_total,
                          kind=kind_of(args), profile=getattr(args, "profile", None)))
     # 技能调用频次（来自 usage-full 自己的账本 state/tool_calls.sqlite）
@@ -1938,12 +1893,12 @@ def render_image(rows, all_rows, args, path: str) -> str:
 
     # 浪费与异常：省下来的 / 白花的 / 是否反常（横排 4 列，和「累计至今」同节奏）
     _waste_pairs = []
-    _hs_png = husk_stats(lo, hi)
-    if _hs_png:
+    # split_rows 已在上面算好（合并「其他」前的字符合计就是它）
+    _tchars_png = sum(c for _l, c, _ts in split_rows)
+    if _tchars_png:
         _waste_pairs.append((
-            "HUSK 压缩",
-            f"{fmt(_hs_png['calls'])} 次 · 省 {compact(_hs_png['saved_tokens'])} tok"
-            f"（{_hs_png['save_share']:.1f}%）"))
+            "工具输出 / 未命中",
+            f"≈{compact(tool_tok(_tchars_png))} / {compact(a[1])} tok"))
     if not getattr(args, "all", False):
         _rp_png = tool_repeats(lo, hi, profile=getattr(args, "profile", None))
         if _rp_png["rows"]:
@@ -2123,29 +2078,34 @@ def render_image(rows, all_rows, args, path: str) -> str:
         d.text((x1 + 600, _my), fit(str(s['task']), f_small, 200), font=f_small, fill=DIM)
         rtext(f"命中 {hit(s['cache'], s['input']):.0f}%", x1 + colw - 38, _my, f_small, DIM)
 
-    card(x2, y3, colw, lower_h, "工具结果体量", f"messages 字符数 · 占比 · 前 {_per_tool} 条 + 其他")
+    card(x2, y3, colw, lower_h, "工具结果体量",
+         f"messages 字符数 ≈tok · 前 {_per_tool} 条 + 其他 · 条长 √")
     yy = y3 + 112
     _tool_all = sum(c for _l, c, _ts in split_rows) or 1
+    _tcharmax = max([_ch for _l, _c0, _ts in split_rows for _n, _c, _ch in _ts] or [1]) or 1
     if split_rows:
         for lbl, tchars, ts in split_rows:
             if _nprof > 1:
                 d.text((x2 + 38, yy), fit(lbl, f_label, 260), font=f_label, fill=BLUE)
                 rtext(fmt(tchars), x2 + colw - 38, yy, f_label, AMBER)
                 d.text((x2 + 38, yy + 34), f"{pct(tchars, _tool_all)} · 该 profile 全部工具", font=f_small, fill=DIM)
-                yy += 56
+                bar(x2 + 38, yy + 62, colw - 76, 7, sqrt_share(tchars, _tcharmax), BLUE)
+                yy += 82
             for name, cnt, chars in ts:
-                d.text((x2 + 38, yy), fit(str(name), f_label, colw - 38 - 220), font=f_label, fill=INK)
+                d.text((x2 + 38, yy), fit(str(name), f_label, colw - 38 - 260), font=f_label, fill=INK)
                 rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
-                rtext(f"{fmt(cnt)} 条", x2 + 240, yy + 34, f_small, DIM)
+                rtext(f"{fmt(cnt)} 条 · ≈{ktok(tool_tok(chars))} tok", x2 + 300, yy + 34, f_small, DIM)
                 rtext(f"占 {pct(chars, tchars)}", x2 + colw - 38, yy + 34, f_small, DIM)
+                bar(x2 + 38, yy + 62, colw - 76, 7, sqrt_share(chars, _tcharmax), BLUE)
                 yy += 75
     else:
         tchars = sum(x[2] for x in tools) or 1
         for name, cnt, chars in tools:
-            d.text((x2 + 38, yy), fit(name, f_label, colw - 38 - 220), font=f_label, fill=INK)
+            d.text((x2 + 38, yy), fit(name, f_label, colw - 38 - 260), font=f_label, fill=INK)
             rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
-            rtext(f"{fmt(cnt)} 条", x2 + 240, yy + 34, f_small, DIM)
+            rtext(f"{fmt(cnt)} 条 · ≈{ktok(tool_tok(chars))} tok", x2 + 300, yy + 34, f_small, DIM)
             rtext(f"占 {pct(chars, tchars)}", x2 + colw - 38, yy + 34, f_small, DIM)
+            bar(x2 + 38, yy + 62, colw - 76, 7, sqrt_share(chars, _tcharmax), BLUE)
             yy += 75
 
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
