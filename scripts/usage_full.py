@@ -1292,7 +1292,11 @@ def efficiency_stats(day, roles=None, all_rows=None) -> dict:
     rc = {r[0]: r[1] for r in (roles or [])}
     turns = rc.get("user", 0) or 0
     tools = rc.get("tool", 0) or 0
-    hours = len(by_hour(day)) if day else 0
+    # 「每小时」要按「有记录的 小时槽」算，不能只数 0–23 有哪几个钟点 ——
+    # --all / 7d 时 24 个钟点全都出现过，拿 5.2B 除 24 会得到一个假的小时值。
+    slots = {(g8date(r[0]).isoformat(),
+              datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour) for r in day}
+    hours = len(slots)
     return {
         "tokens": int(round(tot)),
         "turns": int(turns),
@@ -1300,6 +1304,7 @@ def efficiency_stats(day, roles=None, all_rows=None) -> dict:
         "active_hours": hours,
         "per_turn": int(round(tot / turns)) if turns else None,
         "per_hour": int(round(tot / hours)) if hours else None,
+        "hour_slots": hours,
         "per_tool": int(round(tot / tools)) if tools else None,
         "tokens_per_session": int(round(tot / max(1, len(by_session(day))))) if day else 0,
     }
@@ -1394,7 +1399,7 @@ def insight_lines(lo: float, hi: float, day, roles=None, raw=None,
     def _u(v, unit):
         return f"{fmt(v)} {unit}" if v else "—"
     L.append(
-        f"  每轮对话 {_u(ef['per_turn'], 'tok')}（{fmt(ef['turns'])} 轮）"
+        f"  每轮对话 {_u(ef['per_turn'], 'tok')}（{fmt(ef['turns'])} 轮，含缓存重读）"
         f" · 每小时 {_u(ef['per_hour'], 'tok')}（{ef['active_hours']} 个活跃时段）"
     )
     L.append(
