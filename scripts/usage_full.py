@@ -372,12 +372,13 @@ def agg(rows) -> list[int]:
     """[calls, in, out, cache_read, cache_write, reasoning]"""
     a = [0] * 6
     for r in rows:
-        a[0] += r[1]
-        a[1] += r[2]
-        a[2] += r[3]
-        a[3] += r[4]
-        a[4] += r[5]
-        a[5] += r[6]
+        # 老库/中间态可能留 NULL（cache_write 尤其常见），这里一律当 0，别让报表炸在脏行上
+        a[0] += r[1] or 0
+        a[1] += r[2] or 0
+        a[2] += r[3] or 0
+        a[3] += r[4] or 0
+        a[4] += r[5] or 0
+        a[5] += r[6] or 0
     return a
 
 
@@ -1209,48 +1210,213 @@ def skills_block(lo: float, hi: float) -> dict:
                 "rows": [], "rest": 0, "rest_n": 0, "rest_tok": 0}
 
 
-def waste_lines(lo: float, hi: float, day, all_rows, tchars: int = 0,
-                kind: str = "today", profile=None) -> list[str]:
-    """【浪费与异常】文本块：省下来的、白花的、以及今天算不算反常。
+SP_CHARS_PER_TOKEN = 3.0   # system prompt 以英文为主，比技能正文「稀」，单独一个系数
 
-    这些数字和 build_report 的 waste/review/anomaly 是同一批函数算的，文本、JSON、
-    面板三处不会各说各的。
+
+def pctile(vals, q: float) -> float:
+    """分位数（线性插值）。样本不足返回 0。"""
+    vs = sorted(float(v) for v in vals if v is not None)
+    if not vs:
+        return 0.0
+    if len(vs) == 1:
+        return vs[0]
+    pos = (len(vs) - 1) * max(0.0, min(1.0, q))
+    lo_i = int(pos)
+    hi_i = min(len(vs) - 1, lo_i + 1)
+    frac = pos - lo_i
+    return vs[lo_i] * (1 - frac) + vs[hi_i] * frac
+
+
+def prompt_stats(lo: float, hi: float, profile=None) -> dict | None:
+    """常驻 system prompt 的体量：现在多重、窗口里涨跌多少、最近一次改动加了几个字。
+
+    数据：`system_prompts(hash, prompt)` 存全文快照，`sessions.system_prompt_hash`
+    指回去 —— 于是「每条 prompt 多重 + 它第一次出现在哪天」都能算。
+    常驻 prompt 是每次调用都要重读的那一半成本，但以前报表从来没量过。
     """
-    if not day:
-        return []
+    try:
+        dbs = discover_dbs(profile=profile)
+    except SystemExit:
+        return None
+    out = None
+    for label, path in dbs:
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                sizes = dict(con.execute("SELECT hash, LENGTH(COALESCE(prompt,'')) FROM system_prompts").fetchall())
+                used = con.execute(
+                    "SELECT system_prompt_hash, MIN(started_at), MAX(started_at), COUNT(*) "
+                    "FROM sessions WHERE system_prompt_hash IS NOT NULL "
+                    "AND COALESCE(started_at, 0) > 0 GROUP BY 1"
+                ).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        rows = [(h, sizes.get(h) or 0, mn, mx, n) for h, mn, mx, n in used if sizes.get(h)]
+        if not rows:
+            continue
+        rows.sort(key=lambda r: r[3])           # 按「最后被用到」排序，末尾就是现役
+        cur_hash, cur_chars, _mn, cur_last, cur_n = rows[-1]
+        in_win = [r for r in rows if r[2] >= lo and r[1] < hi] or rows[-1:]
+        base = min(in_win, key=lambda r: r[3])  # 窗口里最早用过的那版
+        # 最近一次「换版」：相邻两个版本的大小差（按最后使用时间排序，末尾=现役）
+        prev = rows[-2] if len(rows) >= 2 else None
+        out = {
+            "profile": label,
+            "chars": int(cur_chars),
+            "tokens_est": int(round(cur_chars / SP_CHARS_PER_TOKEN)),
+            "sessions": int(cur_n),
+            "last_used": hhmm(cur_last),
+            "window_base_chars": int(base[1]),
+            "window_delta": int(cur_chars - base[1]),
+            "window_versions": len(in_win),
+            "prev_chars": int(prev[1]) if prev else None,
+            "last_change_delta": int(cur_chars - prev[1]) if prev else None,
+            "min_chars": int(min(r[1] for r in rows)),
+            "max_chars": int(max(r[1] for r in rows)),
+            "versions": len(rows),
+        }
+        break
+    return out
+
+
+def efficiency_stats(day, roles=None, all_rows=None) -> dict:
+    """单位产出：同样一份 tokens，摊到「每轮对话 / 每小时 / 每次工具调用」是多少。
+
+    总量只说明「花了多少」，回答不了「贵在聊得多还是每次都重」。轮次取 messages 里
+    role='user' 的条数，工具调用取 role='tool' 的条数，小时取活跃时段数。
+    """
     a = agg(day)
     tot = io(a)
-    L = ["", "【浪费与异常】 花掉的另一面"]
-    if kind != "all":
-        rp = tool_repeats(lo, hi, profile=profile)
-        if rp.get("rows"):
-            top = " · ".join(f"{r['tool']}×{r['count']}" for r in rp["rows"][:3])
+    rc = {r[0]: r[1] for r in (roles or [])}
+    turns = rc.get("user", 0) or 0
+    tools = rc.get("tool", 0) or 0
+    hours = len(by_hour(day)) if day else 0
+    return {
+        "tokens": int(round(tot)),
+        "turns": int(turns),
+        "tool_calls": int(tools),
+        "active_hours": hours,
+        "per_turn": int(round(tot / turns)) if turns else None,
+        "per_hour": int(round(tot / hours)) if hours else None,
+        "per_tool": int(round(tot / tools)) if tools else None,
+        "tokens_per_session": int(round(tot / max(1, len(by_session(day))))) if day else 0,
+    }
+
+
+def health_stats(day, raw=None, lo: float = 0.0, hi: float = float("inf"),
+                 profile=None) -> dict:
+    """上下文健康度：上下文分位、压缩次数与花费、rewind、超长会话占比。
+
+    长会话的钱几乎全花在「把同一个越来越大的上下文重读一遍」，所以 p90 上下文和
+    压缩次数比总量更能说明「是不是该开新会话了」。
+    """
+    src = raw if raw else day
+    per_sess: dict = {}
+    for r in src:
+        calls = r[1] or 0
+        if not calls:
+            continue
+        key = (r[11] if len(r) > 11 else "default", r[8])
+        slot = per_sess.setdefault(key, [0.0, 0.0])
+        slot[0] += (r[2] or 0) + (r[4] or 0)
+        slot[1] += calls
+    ctx = [p / c for p, c in per_sess.values() if c]
+    big = [v for v in ctx if v >= 100_000]
+
+    comp = agg([r for r in day if r[7] == "compression"])
+    comp_calls = int(round(comp[0]))
+    comp_tokens = int(round(io(comp)))
+
+    rewinds = 0
+    try:
+        for _label, path in discover_dbs(profile=profile):
+            try:
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                try:
+                    rewinds += con.execute(
+                        "SELECT COALESCE(SUM(rewind_count), 0) FROM sessions "
+                        "WHERE COALESCE(last_activity_at, started_at, 0) >= ?", (lo,)
+                    ).fetchone()[0] or 0
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                continue
+    except SystemExit:
+        pass
+
+    p50, p90 = pctile(ctx, 0.5), pctile(ctx, 0.9)
+    advice = ""
+    if p90 >= 180_000:
+        advice = "p90 已接近窗口上限，长会话在硬撑：考虑更早 handoff / 开新会话"
+    elif p90 >= 120_000:
+        advice = "p90 偏高，超长会话开始变贵"
+    return {
+        "sessions": len(ctx),
+        "context_p50": int(round(p50)),
+        "context_p90": int(round(p90)),
+        "context_max": int(round(max(ctx))) if ctx else 0,
+        "big_sessions": len(big),
+        "big_share": (len(big) / len(ctx) * 100.0) if ctx else 0.0,
+        "compressions": comp_calls,
+        "compression_tokens": comp_tokens,
+        "rewinds": int(rewinds),
+        "advice": advice,
+    }
+
+
+def insight_lines(lo: float, hi: float, day, roles=None, raw=None,
+                  profile=None) -> list[str]:
+    """【常驻 prompt】【单位产出】【上下文健康】三块。文本与 JSON 同一批函数算的。"""
+    if not day:
+        return []
+    L: list[str] = []
+    ps = prompt_stats(lo, hi, profile)
+    if ps:
+        L.append("")
+        L.append("【常驻 prompt】 每次调用都要重读的那一半")
+        delta = ps["window_delta"]
+        dtxt = f"{delta:+,} 字符" if delta else "持平"
+        L.append(
+            f"  当前 {fmt(ps['chars'])} 字符 ≈{fmt(ps['tokens_est'])} tok"
+            f"（{SP_CHARS_PER_TOKEN:g} 字符/tok 估算）· 窗口内 {ps['window_versions']} 个版本 · {dtxt}"
+        )
+        if ps["last_change_delta"] is not None:
             L.append(
-                f"  重复调用：同一会话里同参数调用 ≥3 次的有 {len(rp['rows'])} 组"
-                f" · 冗余 {fmt(rp['repeat_calls'])} 次（{top}）"
+                f"  最近一次改动 {ps['last_change_delta']:+,} 字符"
+                f" · 历史区间 {fmt(ps['min_chars'])}–{fmt(ps['max_chars'])} 字符"
+                f" · {fmt(ps['versions'])} 个版本 · 现役版用于 {fmt(ps['sessions'])} 个会话"
             )
-    tool_est = tool_tok(tchars)
-    if tool_est:
+    ef = efficiency_stats(day, roles)
+    L.append("")
+    L.append("【单位产出】 贵在聊得多，还是每次都重")
+    def _u(v, unit):
+        return f"{fmt(v)} {unit}" if v else "—"
+    L.append(
+        f"  每轮对话 {_u(ef['per_turn'], 'tok')}（{fmt(ef['turns'])} 轮）"
+        f" · 每小时 {_u(ef['per_hour'], 'tok')}（{ef['active_hours']} 个活跃时段）"
+    )
+    L.append(
+        f"  每次工具调用 {_u(ef['per_tool'], 'tok')}（{fmt(ef['tool_calls'])} 次）"
+        f" · 每会话 {fmt(ef['tokens_per_session'])} tok"
+    )
+    hc = health_stats(day, raw, lo, hi, profile)
+    if hc["sessions"]:
+        L.append("")
+        L.append("【上下文健康】 长会话在不在硬撑")
         L.append(
-            f"  未命中 {fmt(a[1])} tokens · 工具输出 ≈{fmt(tool_est)} tok"
-            f"（{SKILL_CHARS_PER_TOKEN:g} 字符/tok 估算，是下限）"
-            f" · 隐含 {tchars / max(a[1], 1):.2f} 字符/tok"
+            f"  上下文 p50 {fmt(hc['context_p50'])} · p90 {fmt(hc['context_p90'])}"
+            f" · 最高 {fmt(hc['context_max'])}"
         )
-    rv = review_budget(day)
-    if rv["calls"]:
         L.append(
-            f"  background_review {rv['calls']:.0f} 次 · {fmt(rv['tokens'])} tokens"
-            f" · 占 {rv['share']:.1f}% · 均 {fmt(round(rv['per_call']))} → {rv['advice']}"
+            f"  ≥100k 的会话 {hc['big_sessions']} 个（{hc['big_share']:.0f}%）"
+            f" · 压缩 {fmt(hc['compressions'])} 次（{fmt(hc['compression_tokens'])} tok）"
+            f" · rewind {fmt(hc['rewinds'])} 次"
         )
-    an = anomaly(tot, all_rows, day_iso=g8date(max(r[0] for r in day)).isoformat(),
-                 single_day=len({g8date(r[0]) for r in day}) <= 1)
-    if an["days"] >= 5 and an.get("applicable", True):
-        flag = "⚠ 异常偏高" if an["flag"] else "正常"
-        L.append(
-            f"  异常判据 今日 {fmt(tot)} = 近 {an['days']} 天 p90 的 {an['ratio']:.2f}×"
-            f"（p90 {fmt(an['p90'])}）→ {flag}"
-        )
-    return L if len(L) > 1 else []
+        if hc["advice"]:
+            L.append(f"  → {hc['advice']}")
+    return L
 
 
 def _report_args(kind: str, date_iso, limit: int, profile):
@@ -1314,7 +1480,8 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
             "hours": [], "sources": [], "sessions": [], "trend": [],
             "tools": {"total_chars": 0, "tool_share": 0.0, "rows": []},
             "miss_attribution": [], "skills": skills_block(lo, hi), "cache": {},
-            "session_stats": {}, "cumulative": {}, "waste": {}, "anomaly": {},
+            "session_stats": {}, "cumulative": {}, "anomaly": {},
+            "prompt": prompt_stats(lo, hi, profile), "efficiency": {}, "health": {},
         })
         return report
 
@@ -1432,21 +1599,11 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
     }
     report["skills"] = skills_block(lo, hi)
 
-    # 浪费侧：同一调用被重复了几次、未命中是不是工具输出撑起来的、review 贵不贵
-    waste: dict = {}
-    if kind != "all":
-        rp = tool_repeats(lo, hi, profile=profile)
-        if rp["calls"]:
-            waste["repeats"] = rp
-        slope = context_slope(day, raw=raw_in_window(raw, lo, hi))
-        # 「新内容 = 未命中」和「工具输出」是不是同一件事：量级对齐说明工具输出就是主体
-        tool_tok_est = tool_tok(sum(t[2] for t in tools))
-        waste["miss_vs_tools"] = {
-            "miss_input": int(round(a[1])), "tool_tokens_est": tool_tok_est,
-            "ratio": (a[1] / tool_tok_est) if tool_tok_est else 0.0,
-            "context_per_call": int(round(slope)),
-        }
-    report["waste"] = waste
+    # 三个新维度（2026-11-18 CC 定：换掉「浪费与异常」）
+    #   常驻 prompt 体量 / 单位产出 / 上下文健康 —— 都是能改行为的数据，不是描述
+    report["prompt"] = prompt_stats(lo, hi, profile)
+    report["efficiency"] = efficiency_stats(day, roles)
+    report["health"] = health_stats(day, raw_in_window(raw, lo, hi), lo, hi, profile)
     report["review"] = review_budget(day)
     _span_days = len({g8date(r[0]) for r in day})
     report["anomaly"] = anomaly(tot, rows,
@@ -1704,9 +1861,10 @@ def render_plain(rows, all_rows, args) -> str:
             L.append(f"  {prof}: 合计 {fmt(tchars)} 字符")
             for name, n, chars in tools[:5]:
                 L.append(f"    {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符")
-    # 浪费与异常（重复调用 / 未命中 vs 工具输出 / review 成本 / 异常判据）
-    L.extend(waste_lines(lo, hi, day, all_rows, tchars=tool_chars_total,
-                         kind=kind_of(args), profile=getattr(args, "profile", None)))
+    # 常驻 prompt / 单位产出 / 上下文健康（2026-11-18 换掉「浪费与异常」）
+    L.extend(insight_lines(lo, hi, day, roles=roles,
+                           raw=raw_in_window(RAW_ROWS, lo, hi),
+                           profile=getattr(args, "profile", None)))
     # 技能调用频次（来自 usage-full 自己的账本 state/tool_calls.sqlite）
     L.extend(skill_lines(lo, hi))
 
@@ -1888,37 +2046,39 @@ def render_image(rows, all_rows, args, path: str) -> str:
                       single_day=len({g8date(r[0]) for r in day}) <= 1)
     if _an_ins["flag"]:
         _ins_segs.append(f"⚠ 今日是近 {_an_ins['days']} 天 p90 的 {_an_ins['ratio']:.1f} 倍")
-    if _rv_ins["calls"] and _rv_ins["share"] >= 8:
-        _ins_segs.append(f"background_review 占 {_rv_ins['share']:.0f}%，可抬 skills.creation_nudge_interval")
 
-    # 浪费与异常：省下来的 / 白花的 / 是否反常（横排 4 列，和「累计至今」同节奏）
-    _waste_pairs = []
-    # split_rows 已在上面算好（合并「其他」前的字符合计就是它）
-    _tchars_png = sum(c for _l, c, _ts in split_rows)
-    if _tchars_png:
-        _waste_pairs.append((
-            "工具输出 / 未命中",
-            f"≈{compact(tool_tok(_tchars_png))} / {compact(a[1])} tok"))
-    if not getattr(args, "all", False):
-        _rp_png = tool_repeats(lo, hi, profile=getattr(args, "profile", None))
-        if _rp_png["rows"]:
-            _waste_pairs.append((
-                "重复调用",
-                f"{len(_rp_png['rows'])} 组 · 冗余 {fmt(_rp_png['repeat_calls'])} 次"))
-    if _rv_ins["calls"]:
-        _waste_pairs.append((
-            "background_review",
-            f"占 {_rv_ins['share']:.1f}% · 均 {compact(_rv_ins['per_call'])}"))
-    if _an_ins["days"] >= 5:
-        _waste_pairs.append((
-            "异常判据",
-            f"{_an_ins['ratio']:.2f}× 近 {_an_ins['days']} 天 p90"
-            + (" · 偏高" if _an_ins["flag"] else " · 正常")))
-    waste_h = 196 if _waste_pairs else 0
+    # 效率与健康：常驻 prompt / 单位产出 / 上下文健康（2026-11-18 换掉「浪费与异常」）
+    _tools_png, _roles_png = load_messages(lo_m, hi_m, profile=getattr(args, "profile", None))
+    _ps_png = prompt_stats(lo, hi, getattr(args, "profile", None))
+    _ef_png = efficiency_stats(day, _roles_png)
+    _hc_png = health_stats(day, raw_in_window(RAW_ROWS, lo, hi), lo, hi,
+                           getattr(args, "profile", None))
+    _eff_pairs = []
+    if _ps_png:
+        _eff_pairs.append((
+            "常驻 prompt",
+            f"≈{compact(_ps_png['tokens_est'])} tok"
+            + (f" · {_ps_png['window_delta']:+,} 字符" if _ps_png["window_delta"] else "")))
+    if _ef_png.get("per_turn"):
+        _eff_pairs.append(("每轮对话", f"{compact(_ef_png['per_turn'])} tok"))
+    if _ef_png.get("per_hour"):
+        _eff_pairs.append(("每小时", f"{compact(_ef_png['per_hour'])} tok"))
+    if _ef_png.get("per_tool"):
+        _eff_pairs.append(("每次工具调用", f"{compact(_ef_png['per_tool'])} tok"))
+    if _hc_png.get("sessions"):
+        _eff_pairs.append((
+            "上下文 p90",
+            f"{compact(_hc_png['context_p90'])} · p50 {compact(_hc_png['context_p50'])}"))
+        _eff_pairs.append((
+            "长会话 / 压缩",
+            f"≥100k {_hc_png['big_sessions']} 个 · 压缩 {_hc_png['compressions']} 次"
+            f" · rewind {_hc_png['rewinds']}"))
+    _eff_rows = 2 if len(_eff_pairs) > 3 else 1
+    waste_h = (300 if _eff_rows == 2 else 196) if _eff_pairs else 0
     _dm = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     _ins_lines = wrap_segs(lambda t: _dm.textlength(t, font=f_body), _ins_segs, W - 2 * M - 100)
     _ins_h = 34 + 40 * len(_ins_lines)
-    tools, roles = load_messages(lo_m, hi_m, profile=getattr(args, "profile", None))
+    tools, roles = _tools_png, _roles_png
     tools = tools[:5]
 
     colw = (W - 2 * M - GAP) // 2
@@ -2191,12 +2351,14 @@ def render_image(rows, all_rows, args, path: str) -> str:
     d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=TH["axis"], width=2)
 
     if waste_h:
-        card(M, yw, W - 2 * M, waste_h, "浪费与异常", "省下来的 / 白花的 / 是否反常")
-        _wiw = (W - 2 * M - 76) // max(1, len(_waste_pairs))
-        for _i, (_wk, _wv) in enumerate(_waste_pairs):
-            _wx = M + 38 + _i * _wiw
-            d.text((_wx, yw + 112), _wk, font=f_small, fill=MUTED)
-            d.text((_wx, yw + 146), fit(_wv, f_body, _wiw - 30), font=f_body, fill=INK)
+        card(M, yw, W - 2 * M, waste_h, "效率与健康",
+             "常驻 prompt 体量 · 单位产出 · 上下文压力（都是能改行为的数据）")
+        _wiw = (W - 2 * M - 76) // 3
+        for _i, (_wk, _wv) in enumerate(_eff_pairs):
+            _wx = M + 38 + (_i % 3) * _wiw
+            _wy = yw + 112 + (_i // 3) * 92
+            d.text((_wx, _wy), _wk, font=f_small, fill=MUTED)
+            d.text((_wx, _wy + 34), fit(_wv, f_body, _wiw - 30), font=f_body, fill=INK)
 
     card(M, y7, W - 2 * M, life_h, "累计至今", "全部记账窗口")
     def _life_num_t(n) -> str:

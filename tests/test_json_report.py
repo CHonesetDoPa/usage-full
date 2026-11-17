@@ -64,9 +64,14 @@ def test_hit_rate_is_null_not_zero_when_no_prompt(mod):
     assert mod.hit_txt(900, 100) == "90.0%"
 
 
-def test_waste_and_anomaly_present_for_bounded_window(mod):
+def test_insight_dimensions_present_for_bounded_window(mod):
+    """2026-11-18：waste 换成 prompt / efficiency / health 三块新维度。"""
     rep = _report(mod, kind="today")
-    assert "waste" in rep and "anomaly" in rep and "review" in rep
+    assert "waste" not in rep, "「浪费与异常」已撤掉"
+    for key in ("prompt", "efficiency", "health", "anomaly", "review"):
+        assert key in rep, key
+    hc = rep["health"]
+    assert {"context_p50", "context_p90", "compressions", "rewinds"} <= set(hc)
     an = rep["anomaly"]
     assert set(an) >= {"p90", "days", "ratio", "flag"}
     # 样本不足 5 天时不许标异常

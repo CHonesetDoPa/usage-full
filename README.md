@@ -103,6 +103,15 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 
 多 profile 会自动发现 `$HERMES_HOME/profiles/*/state.db` 一起汇总，可用 `profile NAME` 收窄。一次调用都没有的 profile 会被跳过，读失败的会在报表里标出来而不是静默吞掉。
 
+### 报表里的三个「能改行为」的维度
+
+- **常驻 prompt**：`system_prompts` 存了每次 system prompt 快照，`sessions.system_prompt_hash` 指回去，
+  所以能算出「现在多重（≈tok）· 窗口内涨跌 · 最近一次改动加了几个字符」。这是每次调用都要重读的那一半成本。
+- **单位产出**：每轮对话 / 每小时 / 每次工具调用分别多少 tokens —— 回答「贵在聊得多，还是每次都重」。
+- **上下文健康**：单次调用上下文的 p50/p90、≥100k 的会话占比、压缩次数与 rewind —— 长会话是不是在硬撑。
+
+三块都只用本机 state.db，缺表时整块消失（不降级成一格占位）。
+
 ### 跨午夜怎么归日
 
 `session_model_usage` 是「会话 × 模型 × 类别」的聚合行，一行可能从 23:15 跑到次日 00:22。

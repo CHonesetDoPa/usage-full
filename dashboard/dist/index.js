@@ -374,34 +374,41 @@
 
     var cum = data.cumulative || {};
 
-    var waste = data.waste || {};
-    var review = data.review || {};
+    var sp = data.prompt || {};
+    var ef = data.efficiency || {};
+    var hc = data.health || {};
+    var rev = data.review || {};
     var anom = data.anomaly || {};
     var attr = data.attribution || {};
-    var wasteLines = [];
-    if (waste.repeats && waste.repeats.rows && waste.repeats.rows.length) {
-      wasteLines.push(["重复调用", "同参数 ≥3 次 " + waste.repeats.rows.length + " 组 · 冗余 " +
-        int(waste.repeats.repeat_calls) + " 次 · " +
-        waste.repeats.rows.slice(0, 3).map(function (r) { return r.tool + "×" + r.count; }).join(" / ")]);
+    var effLines = [];
+    if (sp.chars) {
+      effLines.push(["常驻 prompt", "≈" + compact(sp.tokens_est) + " tok（" + int(sp.chars) + " 字符）" +
+        (sp.window_delta ? " · 窗口内 " + int(sp.window_delta) + " 字符" : "") +
+        " · 现役版用于 " + int(sp.sessions) + " 个会话"]);
     }
-    if (waste.miss_vs_tools) {
-      wasteLines.push(["未命中 vs 工具输出", int(waste.miss_vs_tools.miss_input) + " vs ≈" +
-        compact(waste.miss_vs_tools.tool_tokens_est) + " tok · 每次调用上下文 " +
-        compact(waste.miss_vs_tools.context_per_call)]);
+    if (ef.per_turn) {
+      effLines.push(["单位产出", "每轮 " + compact(ef.per_turn) + " tok · 每小时 " + compact(ef.per_hour) +
+        " · 每次工具调用 " + compact(ef.per_tool) + "（" + int(ef.turns) + " 轮 / " +
+        int(ef.tool_calls) + " 次工具）"]);
     }
-    if (review.calls) {
-      wasteLines.push(["background_review", int(review.calls) + " 次 · 占 " + pct(review.share) +
-        " · 均 " + compact(review.per_call) + " → " + (review.advice || "")]);
+    if (hc.sessions) {
+      effLines.push(["上下文健康", "p50 " + compact(hc.context_p50) + " · p90 " + compact(hc.context_p90) +
+        " · ≥100k " + int(hc.big_sessions) + " 个（" + pct(hc.big_share, 0) + "）· 压缩 " +
+        int(hc.compressions) + " 次 · rewind " + int(hc.rewinds) + (hc.advice ? " → " + hc.advice : "")]);
+    }
+    if (rev.calls) {
+      effLines.push(["background_review", int(rev.calls) + " 次 · 占 " + pct(rev.share) +
+        " · 均 " + compact(rev.per_call)]);
     }
     if (anom.days >= 5 && anom.applicable !== false) {
-      wasteLines.push(["异常判据", "今日 = 近 " + anom.days + " 天 p90 的 " + (Number(anom.ratio) || 0).toFixed(2) +
+      effLines.push(["异常判据", "今日 = 近 " + anom.days + " 天 p90 的 " + (Number(anom.ratio) || 0).toFixed(2) +
         "×（p90 " + compact(anom.p90) + "）" + (anom.flag ? " · 异常偏高" : " · 正常")]);
     }
     if (attr.mode === "split" && Math.abs(Number(attr.diff) || 0) > 0) {
-      wasteLines.push(["日内归属", "按小时分摊 " + compact(attr.spread_total) + " vs 整行归起始日 " +
+      effLines.push(["日内归属", "按小时分摊 " + compact(attr.spread_total) + " vs 整行归起始日 " +
         compact(attr.session_total) + "（差 " + compact(attr.diff) + "）"]);
     }
-    var wastePanel = wasteLines.length ? h("div", { className: "ud-kv" }, wasteLines.map(function (kv, i) {
+    var wastePanel = effLines.length ? h("div", { className: "ud-kv" }, effLines.map(function (kv, i) {
       return h("div", { key: "w-" + i }, h("span", null, kv[0]), h("b", null, kv[1]));
     })) : null;
 
@@ -491,7 +498,7 @@
           })) : null,
 
 
-        wastePanel ? h(Panel, { title: "浪费与异常", hint: "省下来的 / 白花的" }, wasteLines) : null,
+        wastePanel ? h(Panel, { title: "效率与健康", hint: "常驻 prompt · 单位产出 · 上下文压力", wide: true }, wastePanel) : null,
         imgUrl ? h(Panel, {
           title: "PNG 报表", wide: true,
           right: h("a", { className: "ud-link", href: imgUrl, download: "usage.png" }, "下载")
