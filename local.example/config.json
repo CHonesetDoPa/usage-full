@@ -6,5 +6,11 @@
   "footer_note": "",
   "font": "",
   "quips_file": "local/quips.txt",
-  "aspect": "tall"
+  "aspect": "tall",
+
+  "tz": "",
+  "_tz_comment": "IANA 时区名（Asia/Shanghai / Europe/Berlin …）；留空 = Asia/Shanghai。日界线、时段分布、时间标签一整套都会跟着走，也可用 --tz 或 USAGE_FULL_TZ 临时覆盖。",
+
+  "attrib": "",
+  "_attrib_comment": "日内归属口径：split（默认，跨午夜的行按消息时间密度摊到真实小时/日期）/ session（旧口径，整行归 first_seen 那天）。"
 }

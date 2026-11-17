@@ -40,7 +40,36 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-GMT8 = ZoneInfo("Asia/Shanghai")
+def _resolve_tz() -> "ZoneInfo":
+    """时区：USAGE_FULL_TZ（IANA 名）→ 默认 Asia/Shanghai，坏名字只警告不连坐。"""
+    name = (os.environ.get("USAGE_FULL_TZ") or "").strip()
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            print(f"[usage-full] 未知时区 {name!r}，回落 Asia/Shanghai", file=sys.stderr)
+    return ZoneInfo("Asia/Shanghai")
+
+
+GMT8 = _resolve_tz()   # 变量名保留：全脚本旧引用都是它，改的是它指向哪个时区
+
+
+def tz_name() -> str:
+    return getattr(GMT8, "key", None) or str(GMT8)
+
+
+def tz_text() -> str:
+    """报表里显示的时区标签：默认时区仍是 GMT+8，别的时区按真实 offset 写。"""
+    off = datetime.now(GMT8).utcoffset()
+    if off is None:
+        return "本地时区"
+    if off == timedelta(hours=8):
+        return "GMT+8"
+    total = int(off.total_seconds())
+    sign = "+" if total >= 0 else "-"
+    total = abs(total)
+    hh, mm = divmod(total // 60, 60)
+    return f"UTC{sign}{hh:02d}:{mm:02d}" if mm else f"UTC{sign}{hh}"
 
 # HERMES_HOME → 脚本所在目录的上一级（容器里 = /opt/data）→ ~/.hermes
 def _resolve_home() -> str:
@@ -58,6 +87,9 @@ DB = os.path.join(HERE, "state.db")
 # 技能调用账本：usage-full 插件自己在 post_tool_call 里记（plugins/usage-full/tool_notes.py）。
 # 唯一数据源，不依赖 HUSK。
 TOOLCALL_DB = os.path.join(HERE, "state", "tool_calls.sqlite")
+# 原始（未分摊）的记账行：main() 或面板入口塞进来，渲染时用它给「按会话归属」旧口径
+# 对照、以及峰值上下文/上下文斜率（这些是行的属性，不能拿摊出来的分数 calls 算）。
+RAW_ROWS: list | None = None
 
 # --------------------------------------------------------------------------
 # 本地个性化配置（gitignore 掉的那层）
@@ -128,6 +160,21 @@ _FONT_CANDIDATES = (
     "~/Library/Fonts/NotoSansSC-Regular.otf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 )
+
+
+def _apply_local_tz() -> None:
+    """local/config.json 的 "tz" 覆盖时区；坏名字只警告，不回滚已生效的时区。"""
+    global GMT8
+    name = str(LOCAL.get("tz") or "").strip()
+    if not name:
+        return
+    try:
+        GMT8 = ZoneInfo(name)
+    except Exception:
+        print(f"[usage-full] local tz {name!r} 无效，已忽略", file=sys.stderr)
+
+
+_apply_local_tz()
 
 
 def _font_path() -> str:
@@ -248,11 +295,25 @@ def load_rows(profile=None, home=None) -> list[tuple]:
     return out
 
 
-def load_messages(lo_ts, hi_ts, profile=None) -> tuple[list[tuple], list[tuple]]:
-    tools_map: dict[str, list[int]] = {}
-    roles_map: dict[str, list[int]] = {}
-    dbs = discover_dbs(profile=profile)
-    for label, path in dbs:
+def tool_tok(chars: int) -> int:
+    """工具输出字符 → token 的估算（与技能块同一个系数，口径统一）。"""
+    return int(round((chars or 0) / SKILL_CHARS_PER_TOKEN))
+
+
+def load_all_messages(lo_ts, hi_ts, profile=None) -> tuple[list, list, dict]:
+    """一次扫描 messages，同时给出合并视图与按 profile 拆分视图。
+
+    → (合并后的 tools, 合并后的 roles, {profile: (tools, roles)})
+
+    之前 render_plain 先调 load_messages() 再调 load_messages_per_profile()，同一批
+    TOOL_SQL/ROLE_SQL 跑了两轮；state.db 724MB 时这就是白白多扫一次全表。
+    """
+    tools_map: dict[str, list] = {}
+    roles_map: dict[str, list] = {}
+    per: dict[str, tuple[list, list]] = {}
+    for label, path in discover_dbs(profile=profile):
+        p_tools: dict[str, list] = {}
+        p_roles: dict[str, list] = {}
         try:
             con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             try:
@@ -261,19 +322,27 @@ def load_messages(lo_ts, hi_ts, profile=None) -> tuple[list[tuple], list[tuple]]
             finally:
                 con.close()
         except sqlite3.Error:
-            continue
-        for name, cnt, chars in tools:
-            if name not in tools_map:
-                tools_map[name] = [0, 0]
-            tools_map[name][0] += cnt or 0
-            tools_map[name][1] += chars or 0
-        for role, cnt, chars in roles:
-            if role not in roles_map:
-                roles_map[role] = [0, 0]
-            roles_map[role][0] += cnt or 0
-            roles_map[role][1] += chars or 0
+            tools, roles = [], []
+        for group_map, rows in ((p_tools, tools), (p_roles, roles)):
+            for key, cnt, chars in rows:
+                slot = group_map.setdefault(key, [0, 0])
+                slot[0] += cnt or 0
+                slot[1] += chars or 0
+        p_tools_sorted = sorted([(n, v[0], v[1]) for n, v in p_tools.items()], key=lambda x: -x[2])
+        p_roles_sorted = sorted([(n, v[0], v[1]) for n, v in p_roles.items()], key=lambda x: -x[2])
+        per[label] = (p_tools_sorted, p_roles_sorted)
+        for group_map, rows in ((tools_map, p_tools), (roles_map, p_roles)):
+            for key, v in rows.items():
+                slot = group_map.setdefault(key, [0, 0])
+                slot[0] += v[0]
+                slot[1] += v[1]
     tools = sorted([(n, v[0], v[1]) for n, v in tools_map.items()], key=lambda x: -x[2])
-    roles = sorted([(role, v[0], v[1]) for role, v in roles_map.items()], key=lambda x: -x[2])
+    roles = sorted([(n, v[0], v[1]) for n, v in roles_map.items()], key=lambda x: -x[2])
+    return tools, roles, per
+
+
+def load_messages(lo_ts, hi_ts, profile=None) -> tuple[list[tuple], list[tuple]]:
+    tools, roles, _per = load_all_messages(lo_ts, hi_ts, profile=profile)
     return tools, roles
 
 
@@ -336,6 +405,21 @@ def hit(cache_read: int, miss_input: int) -> float:
     return (cache_read / d * 100) if d else 0.0
 
 
+def hit_null(cache_read, miss_input):
+    """命中率，但「根本没有 prompt」时返回 None。
+
+    vision / approval 这类任务不参与缓存，旧写法让它们显示「命中 0.0%」，读起来像
+    「缓存全没命中」，其实是「没有可比的分母」。渲染一律走 hit_txt()。
+    """
+    d = (cache_read or 0) + (miss_input or 0)
+    return None if d <= 0 else hit(cache_read or 0, miss_input or 0)
+
+
+def hit_txt(cache_read, miss_input, nd: int = 1) -> str:
+    v = hit_null(cache_read, miss_input)
+    return "—" if v is None else f"{v:.{nd}f}%"
+
+
 def fmt(n: int) -> str:
     return f"{int(n):,}"
 
@@ -373,6 +457,156 @@ def by_session(rows) -> list[dict]:
 def by_hour(rows) -> list[tuple[int, list[int]]]:
     g = group(rows, lambda r: datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour)
     return sorted((h, agg(rs)) for h, rs in g.items())
+
+
+# --------------------------------------------------------------------------
+# 日内分摊：把（会话×模型×类别）的聚合行按消息时间密度摊到它覆盖的每个小时
+# --------------------------------------------------------------------------
+# 为什么需要：session_model_usage 一行可能横跨几个小时甚至几天，归日/归时段都只看
+# first_seen，于是「23:15 开始、次日 00:22 结束」那一行的整块 token 全算在头一天。
+# 2026-11-18 实测：当天账面 56M，其中 37M（66%）实际烧在次日凌晨——「vs 昨日」和
+# 「比近 6 日均值低 67%」这类结论全被这件事污染。全历史跨午夜的行只占 2.3%，却带着
+# 17.3% 的 tokens，最长一行跨度 192 小时。
+HOUR = 3600.0
+ATTRIB_MODES = ("split", "session")
+
+
+def _hour_floor(ts: float) -> float:
+    return ts - (ts % HOUR)
+
+
+def attrib_mode(args=None) -> str:
+    """日内分摊口径：split（默认，按小时摊）」/ session（旧口径，整行归 first_seen）。"""
+    m = (getattr(args, "attrib", None) or os.environ.get("USAGE_FULL_ATTRIB")
+         or LOCAL.get("attrib") or "split")
+    m = str(m).lower()
+    return m if m in ATTRIB_MODES else "split"
+
+
+def kind_of(args) -> str:
+    """args（argparse/Namespace）→ build_report 的窗口键：today / Nd / date / all。"""
+    if getattr(args, "all", False):
+        return "all"
+    if getattr(args, "date", None):
+        return "date"
+    d = getattr(args, "days", None)
+    return f"{d}d" if d else "today"
+
+
+def load_hour_weights(rows, dbs=None) -> dict:
+    """(profile, session_id) → {小时起点: 该小时内的消息条数}。
+
+    token 是跟着 API 调用花的，而调用发生在消息时间戳附近，所以拿 messages 的时间
+    密度当权重，比在 span 内线性均摊更接近真实。取不到时由 spread_rows 回落均匀。
+    """
+    if not rows:
+        return {}
+    lo = min(r[0] for r in rows) - HOUR
+    hi = max((r[10] if r[10] is not None else r[0]) for r in rows) + HOUR
+    out: dict = {}
+    for label, path in (dbs if dbs is not None else discover_dbs()):
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                q = con.execute(
+                    "SELECT session_id, CAST(timestamp / 3600 AS INTEGER) * 3600, COUNT(*) "
+                    "FROM messages WHERE timestamp >= ? AND timestamp <= ? GROUP BY 1, 2",
+                    (lo, hi),
+                ).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        for sid, h, n in q:
+            slot = out.setdefault((label, sid), {})
+            slot[h] = slot.get(h, 0) + (n or 0)
+    return out
+
+
+def spread_rows(rows, weights=None) -> list[tuple]:
+    """把跨小时的记账行摊到覆盖的每个小时；总量守恒（按比例分，不做末尾补差）。
+
+    切出来的子行 first_seen = 该小时内的起点（首块沿用行的 first_seen，保证「覆盖」
+    显示的起止时间不变），calls 与各类 token 都按权重缩小。摊过之后 agg/by_hour/
+    g8date/daily_series 全都自动按真实小时与真实日期聚合，不用各改一处。
+    """
+    weights = weights or {}
+    out: list[tuple] = []
+    for r in rows:
+        first = r[0]
+        last = r[10] if r[10] is not None else r[0]
+        if last < first:
+            first, last = last, first
+        h0, h1 = _hour_floor(first), _hour_floor(last)
+        if h1 <= h0:
+            out.append(r)
+            continue
+        prof = r[11] if len(r) > 11 else "default"
+        w = weights.get((prof, r[8])) or {}
+        buckets = []
+        t = h0
+        while t <= h1:
+            buckets.append(t)
+            t += HOUR
+        ws = [float(w.get(b, 0)) for b in buckets]
+        if not any(ws):
+            ws = [1.0] * len(buckets)   # 没消息时间可依（无消息/读库失败）→ span 内均匀
+        tot_w = sum(ws)
+        # 摊分后取整：每块按比例四舍五入，误差全部塞给「最后一块有量的」，
+        # 这样分摊前后总量严格相等，后面所有聚合都还是整数（面板和命令不会差 1 tok）。
+        live = [(b, bw) for b, bw in zip(buckets, ws) if bw > 0]
+        acc = [0, 0, 0, 0, 0, 0]
+        for idx, (b, bw) in enumerate(live):
+            f = bw / tot_w
+            vals = []
+            for k, key in enumerate(range(1, 7)):
+                total_v = r[key] or 0
+                if idx == len(live) - 1:
+                    v = total_v - acc[k]
+                else:
+                    v = int(round(total_v * f))
+                    acc[k] += v
+                vals.append(v)
+            out.append((
+                max(b, first),
+                *vals,
+                r[7], r[8], r[9],
+                min(b + HOUR - 1.0, last),
+                prof,
+            ))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def prepare_rows(rows, profile=None, mode="split") -> tuple[list, list]:
+    """→ (报表用的 rows, 原始 rows)。mode=session 时两者相同。
+
+    原始 rows 用来给「按会话归属」的旧口径对照、以及峰值上下文（单次调用体量是
+    行的属性，不能拿摊过的分数 calls 去算）。
+    """
+    if mode != "split" or not rows:
+        return rows, rows
+    try:
+        w = load_hour_weights(rows, discover_dbs(profile=profile))
+        return spread_rows(rows, w), rows
+    except Exception as exc:   # fail-open：摊不了就按旧口径跑，绝不因此出不了报表
+        print(f"[usage-full] 日内分摊失败，回落会话归属口径: {exc}", file=sys.stderr)
+        return rows, rows
+
+
+def raw_in_window(rows, lo: float, hi: float):
+    """窗口覆盖到的原始行（跨越窗口边界的行也算，它们的部分 token 落在窗口里）。"""
+    if not rows:
+        return None
+    out = [r for r in rows
+           if r[0] < hi and (r[10] if r[10] is not None else r[0]) >= lo]
+    return out or None
+
+
+def session_attrib_total(rows, lo: float, hi: float) -> int:
+    """旧口径（整行按 first_seen 归日）在同一窗口里的合计，用来和分摊口径对照。"""
+    return sum(io(agg([r])) for r in rows if lo <= r[0] < hi)
+
 
 
 def load_session_meta(profile=None, home=None) -> dict:
@@ -592,7 +826,7 @@ def tool_rows(split: dict, per: int) -> list[tuple]:
     return out
 
 
-def session_stats(rows, meta) -> dict:
+def session_stats(rows, meta, raw=None) -> dict:
     sessions = by_session(rows)
     # enrich titles
     for s in sessions:
@@ -602,7 +836,9 @@ def session_stats(rows, meta) -> dict:
     avg_calls = (sum(s["calls"] for s in sessions) / count) if count else 0.0
     avg_tokens = (sum(s["total"] for s in sessions) / count) if count else 0.0
     peak_context = 0
-    for r in rows:
+    # 峰值上下文 = 单次调用的 prompt 体量，是「行」的属性；摊过日内的 rows 里 calls 是
+    # 分数，拿它当分母会把峰值放大几十倍，所以一律用原始行算。
+    for r in (raw if raw else rows):
         calls = r[1] or 0
         if not calls:
             continue
@@ -614,6 +850,14 @@ def session_stats(rows, meta) -> dict:
     return {"count": count, "avg_calls": avg_calls, "avg_tokens": avg_tokens, "peak_context": peak_context}
 
 
+def context_slope(rows, raw=None) -> float:
+    """上下文膨胀斜率：会话内每次调用的平均 prompt 体量，按调用数加权。"""
+    src = raw if raw else rows
+    calls = sum((r[1] or 0) for r in src)
+    prompt = sum(((r[2] or 0) + (r[4] or 0)) for r in src)
+    return (prompt / calls) if calls else 0.0
+
+
 def top_sessions(rows, meta, limit=5) -> list[dict]:
     sessions = by_session(rows)
     out = []
@@ -622,7 +866,7 @@ def top_sessions(rows, meta, limit=5) -> list[dict]:
         title = (m.get("title") if isinstance(m, dict) else None) or s["sid"]
         out.append({
             "profile": s["profile"], "sid": s["sid"], "title": title,
-            "total": s["total"], "calls": s["calls"], "peak": s.get("input", 0) + s.get("cache", 0),
+            "total": s["total"], "calls": s["calls"],
             "task": s["task"], "first": s["first"], "last": s["last"],
             "cache": s["cache"], "input": s["input"],
         })
@@ -688,35 +932,10 @@ def daily_series(all_rows, days=7, end_day=None) -> list[tuple]:
     return out
 
 
-def load_messages_per_profile(lo_ts, hi_ts) -> dict:
-    out: dict = {}
-    dbs = discover_dbs()
-    for label, path in dbs:
-        tools_map: dict = {}
-        roles_map: dict = {}
-        try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-            try:
-                tools = con.execute(TOOL_SQL, (lo_ts, hi_ts)).fetchall()
-                roles = con.execute(ROLE_SQL, (lo_ts, hi_ts)).fetchall()
-            finally:
-                con.close()
-        except sqlite3.Error:
-            tools, roles = [], []
-        for name, cnt, chars in tools:
-            if name not in tools_map:
-                tools_map[name] = [0, 0]
-            tools_map[name][0] += cnt or 0
-            tools_map[name][1] += chars or 0
-        for role, cnt, chars in roles:
-            if role not in roles_map:
-                roles_map[role] = [0, 0]
-            roles_map[role][0] += cnt or 0
-            roles_map[role][1] += chars or 0
-        tools = sorted([(n, v[0], v[1]) for n, v in tools_map.items()], key=lambda x: -x[2])
-        roles = sorted([(role, v[0], v[1]) for role, v in roles_map.items()], key=lambda x: -x[2])
-        out[label] = (tools, roles)
-    return out
+def load_messages_per_profile(lo_ts, hi_ts, profile=None) -> dict:
+    """按 profile 拆分的工具体量；内部复用 load_all_messages（同一次扫描）。"""
+    return load_all_messages(lo_ts, hi_ts, profile=profile)[2]
+
 
 def sid_label(sid: str) -> str:
     return ("…" + sid[-6:]) if sid and len(sid) > 6 else (sid or "—")
@@ -860,6 +1079,439 @@ def skill_calls(lo: float, hi: float, top: int = 8) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------
+# 新维度：异常检测 / 重复调用 / HUSK 节省 / review 成本 / 结构化报告
+# --------------------------------------------------------------------------
+
+_HUSK_DB = os.path.join(HERE, "husk", "telemetry.sqlite")
+
+
+def daily_p90(all_rows, days: int = 14, exclude_iso: str | None = None) -> tuple[float, int]:
+    """近 N 天（默认排除窗口末日）每日总量的 p90 —— 用来判断今天是不是异常高。
+
+    为什么用 p90 而不是均值：用量分布是长尾的，均值会被几个大会话拽跑，p90 更贴近
+    「平时最贵的一天」。样本不足 5 天时不出结论（返回值里 n 会告诉调用方）。
+    """
+    byday: dict = defaultdict(int)
+    for r in all_rows:
+        byday[g8date(r[0])] += (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
+    if exclude_iso:
+        byday.pop(date.fromisoformat(exclude_iso), None)
+    vals = sorted(byday.values())[-days:]
+    if not vals:
+        return 0.0, 0
+    idx = max(0, min(len(vals) - 1, int(round(0.9 * len(vals))) - 1))
+    return float(vals[idx]), len(vals)
+
+
+def anomaly(today_total: float, all_rows, day_iso: str | None = None,
+            single_day: bool = True) -> dict:
+    """单日 vs 近 14 天 p90：比值 ≥1.5 且样本 ≥5 天时标异常。
+
+    `single_day=False`（7 天 / 30 天 / all 这类多日窗口）时不出结论 —— 拿 5.1B 的累计
+    去比「单日 p90」会永远报 14 倍异常，那是口径错，不是发现。
+    """
+    p90, n = daily_p90(all_rows, exclude_iso=day_iso)
+    ratio = (today_total / p90) if p90 else 0.0
+    return {"p90": int(p90), "days": n, "ratio": ratio,
+            "applicable": bool(single_day),
+            "flag": bool(single_day and n >= 5 and p90 and ratio >= 1.5)}
+
+
+def tool_repeats(lo: float, hi: float, profile=None, top: int = 6,
+                 min_hits: int = 3) -> dict:
+    """同一会话内「同名工具 + 同样参数」被反复调用 —— 最典型的是同一个文件反复 read。
+
+    只在有界窗口里跑：--all 要解析 4 万多条 assistant 行的 tool_calls JSON，几秒钟，
+    不值得挂在报表的常规路径上。
+    """
+    out = {"rows": [], "calls": 0, "repeat_calls": 0, "sessions": 0}
+    try:
+        dbs = discover_dbs(profile=profile)
+    except SystemExit:
+        return out
+    for _label, path in dbs:
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                rows = con.execute(
+                    "SELECT session_id, tool_calls FROM messages "
+                    "WHERE role='assistant' AND tool_calls IS NOT NULL "
+                    "AND timestamp >= ? AND timestamp < ?",
+                    (lo, hi),
+                ).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        per: dict = defaultdict(int)
+        sessions = set()
+        for sid, blob in rows:
+            sessions.add(sid)
+            try:
+                calls = json.loads(blob)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(calls, list):
+                continue
+            for c in calls:
+                fn = (c or {}).get("function") or {}
+                name = fn.get("name") or "?"
+                args = fn.get("arguments") or ""
+                if not isinstance(args, str):
+                    args = json.dumps(args, ensure_ascii=False, sort_keys=True)
+                out["calls"] += 1
+                per[(sid, name, args[:400])] += 1
+        out["sessions"] += len(sessions)
+        for (sid, name, args), n in per.items():
+            if n >= min_hits:
+                out["repeat_calls"] += n - 1
+                out["rows"].append({"tool": name, "args": args[:120], "count": n,
+                                    "session": sid})
+    out["rows"].sort(key=lambda d: -d["count"])
+    out["rows"] = out["rows"][:top]
+    return out
+
+
+def husk_stats(lo: float, hi: float) -> dict | None:
+    """HUSK 压缩账本：这些工具结果本来多大、压掉多少、平均花多久。
+
+    报表里这块回答的是「省下来的钱有多少」——和「花了多少」是两个问题。
+    """
+    path = os.environ.get("USAGE_HUSK_DB") or _HUSK_DB
+    if not os.path.isfile(path):
+        return None
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = con.execute(
+                "SELECT COUNT(*), COALESCE(SUM(raw_tokens),0), COALESCE(SUM(saved_tokens),0), "
+                "COALESCE(SUM(CASE WHEN status='compressed' THEN 1 ELSE 0 END),0), "
+                "COALESCE(AVG(duration_ms),0) "
+                "FROM tool_result_calls WHERE ts >= COALESCE(?, -1e18) AND ts < COALESCE(?, 1e18)",
+                (lo if lo != float("-inf") else None, hi if hi != float("inf") else None),
+            ).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    if not row or not row[0]:
+        return None
+    calls, raw, saved, compressed, dur = row
+    return {
+        "calls": calls, "raw_tokens": int(raw), "saved_tokens": int(saved),
+        "compressed": int(compressed), "avg_ms": float(dur or 0),
+        "save_share": (saved / raw * 100.0) if raw else 0.0,
+    }
+
+
+def review_budget(day) -> dict:
+    """background_review 的成本与「值不值」的判据。
+
+    它靠 hot cache 回放整段对话，单价低但趟次多；单看金额不吓人，看占比才知道要不要
+    动 skills.creation_nudge_interval（顶层键，默认 10）。
+    """
+    groups = group(day, lambda r: r[7])
+    x = agg(groups.get("background_review", []))
+    tot = io(agg(day))
+    calls = sum(r[1] or 0 for r in groups.get("background_review", []))
+    share_pct = share(io(x), tot)
+    if not calls:
+        advice = "无（本窗口没触发 background_review）"
+    elif share_pct >= 8:
+        advice = f"偏高：占 {share_pct:.1f}%，建议把 skills.creation_nudge_interval 抬到 20–25"
+    elif share_pct >= 4:
+        advice = f"正常偏高：占 {share_pct:.1f}%，暂无必要动旋钮"
+    else:
+        advice = f"低：占 {share_pct:.1f}%，不用管"
+    return {"calls": calls, "tokens": io(x), "share": share_pct,
+            "per_call": (io(x) / calls) if calls else 0.0, "advice": advice}
+
+
+def skills_block(lo: float, hi: float) -> dict:
+    """技能调用频次的结构化视图（面板与 --json 共用；文本走 skill_lines）。"""
+    try:
+        sk = skill_calls(lo, hi)
+        return {
+            "ok": bool(sk.get("ok")), "skills": sk.get("skills", 0),
+            "views": sk.get("views", 0), "edits": sk.get("edits", 0),
+            "tok": sk.get("tok", 0), "rows": sk.get("rows", []),
+            "rest": sk.get("rest", 0), "rest_n": sk.get("rest_n", 0),
+            "rest_tok": sk.get("rest_tok", 0),
+        }
+    except Exception:
+        return {"ok": False, "skills": 0, "views": 0, "edits": 0, "tok": 0,
+                "rows": [], "rest": 0, "rest_n": 0, "rest_tok": 0}
+
+
+def waste_lines(lo: float, hi: float, day, all_rows, tchars: int = 0,
+                kind: str = "today", profile=None) -> list[str]:
+    """【浪费与异常】文本块：省下来的、白花的、以及今天算不算反常。
+
+    这些数字和 build_report 的 waste/review/anomaly 是同一批函数算的，文本、JSON、
+    面板三处不会各说各的。
+    """
+    if not day:
+        return []
+    a = agg(day)
+    tot = io(a)
+    L = ["", "【浪费与异常】 花掉的另一面"]
+    hs = husk_stats(lo, hi)
+    if hs:
+        L.append(
+            f"  HUSK 压缩 {fmt(hs['calls'])} 次 · 原始 ≈{fmt(hs['raw_tokens'])} tok"
+            f" · 压掉 ≈{fmt(hs['saved_tokens'])} tok（{hs['save_share']:.1f}%）"
+            f" · 平均工具耗时 {hs['avg_ms'] / 1000:.1f}s"
+        )
+    if kind != "all":
+        rp = tool_repeats(lo, hi, profile=profile)
+        if rp.get("rows"):
+            top = " · ".join(f"{r['tool']}×{r['count']}" for r in rp["rows"][:3])
+            L.append(
+                f"  重复调用：同一会话里同参数调用 ≥3 次的有 {len(rp['rows'])} 组"
+                f" · 冗余 {fmt(rp['repeat_calls'])} 次（{top}）"
+            )
+    tool_est = tool_tok(tchars)
+    if tool_est:
+        L.append(
+            f"  未命中 {fmt(a[1])} tokens · 工具输出 ≈{fmt(tool_est)} tok"
+            f"（{SKILL_CHARS_PER_TOKEN:g} 字符/tok 估算，是下限）"
+            f" · 隐含 {tchars / max(a[1], 1):.2f} 字符/tok"
+        )
+    rv = review_budget(day)
+    if rv["calls"]:
+        L.append(
+            f"  background_review {rv['calls']:.0f} 次 · {fmt(rv['tokens'])} tokens"
+            f" · 占 {rv['share']:.1f}% · 均 {fmt(round(rv['per_call']))} → {rv['advice']}"
+        )
+    an = anomaly(tot, all_rows, day_iso=g8date(max(r[0] for r in day)).isoformat(),
+                 single_day=len({g8date(r[0]) for r in day}) <= 1)
+    if an["days"] >= 5 and an.get("applicable", True):
+        flag = "⚠ 异常偏高" if an["flag"] else "正常"
+        L.append(
+            f"  异常判据 今日 {fmt(tot)} = 近 {an['days']} 天 p90 的 {an['ratio']:.2f}×"
+            f"（p90 {fmt(an['p90'])}）→ {flag}"
+        )
+    return L if len(L) > 2 else []
+
+
+def _report_args(kind: str, date_iso, limit: int, profile):
+    ns = argparse.Namespace(all=False, date=None, days=None, limit=limit,
+                            profile=profile, aspect=DEFAULT_ASPECT)
+    k = (kind or "today").strip().lower()
+    if k == "all":
+        ns.all = True
+    elif k == "date":
+        ns.date = date_iso
+    elif k == "today":
+        pass
+    else:
+        m = re.fullmatch(r"(\d+)d", k)
+        if m:
+            ns.days = max(1, int(m.group(1)))
+        else:
+            raise SystemExit(f"未知窗口 {kind!r}（支持 today / Nd / date / all）")
+    return ns
+
+
+def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
+                 profile: str | None = None) -> dict:
+    """结构化报表 —— 面板 (dashboard/plugin_api.py) 与 `--json` 的唯一实现。
+
+    以前这份聚合只活在 plugin_api._build_report 里，命令行拿不到 JSON，两边的字段也
+    各改各的。现在面板直接调这里，`usage_full.py --json` 打同一份 dict。
+    """
+    ns = _report_args(kind, date_iso, limit, profile)
+    raw = load_rows(profile=profile)
+    rows, raw = prepare_rows(raw, profile=profile, mode=attrib_mode(ns))
+    lo, hi, label = window(ns)
+    day = [r for r in rows if lo <= r[0] < hi]
+    meta = load_session_meta(profile=profile) if day else {}
+    now = datetime.now(GMT8)
+
+    report: dict = {
+        "generated_at": now.strftime("%Y-%m-%d %H:%M"),
+        "window": {
+            "kind": kind, "date": date_iso, "label": label,
+            "span": (f"{hhmm(day[0][0])} → {hhmm(max(r[10] for r in day))}" if day else "无记录"),
+        },
+        "profiles_known": [lbl for lbl, _ in discover_dbs()],
+        "profile": profile,
+        "limit": limit,
+        "empty": not day,
+        "quip": daily_quip(),
+        "attribution": {
+            "mode": attrib_mode(ns),
+            "spread_total": 0,
+            "session_total": session_attrib_total(raw, lo, hi) if raw else 0,
+            "diff": 0,
+        },
+    }
+    if not day:
+        report.update({
+            "totals": {"calls": 0, "input": 0, "output": 0, "prompt": 0, "burn": 0,
+                       "total": 0, "billed": 0, "cache_read": 0, "cache_write": 0,
+                       "reasoning": 0},
+            "structure": {}, "profiles": [], "categories": [], "models": [],
+            "hours": [], "sources": [], "sessions": [], "trend": [],
+            "tools": {"total_chars": 0, "tool_share": 0.0, "rows": []},
+            "miss_attribution": [], "skills": skills_block(lo, hi), "cache": {},
+            "session_stats": {}, "cumulative": {}, "waste": {}, "anomaly": {},
+        })
+        return report
+
+    a = agg(day)
+    tot = io(a)
+    hours = by_hour(day)
+    report["attribution"]["spread_total"] = int(round(tot))
+    report["attribution"]["diff"] = int(round(tot - report["attribution"]["session_total"]))
+
+    _in, _out = int(round(a[1])), int(round(a[2]))
+    _cr, _cw = int(round(a[3])), int(round(a[4]))
+    _prompt = _in + _cr
+    report["totals"] = {
+        "calls": int(round(a[0])), "input": _in, "output": _out,
+        "prompt": _prompt,
+        "burn": _prompt + _out, "total": _prompt + _out,
+        "billed": _in + _out,
+        "cache_read": _cr, "cache_write": _cw,
+        "reasoning": int(round(a[5])),
+    }
+    peak_h, peak_a = max(hours, key=lambda t: io(t[1]))
+    report["structure"] = {
+        "hit_rate": hit_null(a[3], a[1]),
+        "output_share": share(a[2], tot),
+        "cache_share": share(a[3], tot),
+        "input_share": share(a[1], tot),
+        "reasoning_over_output": share(a[5], a[2]),
+        "avg_per_call": round(tot / a[0]) if a[0] else 0,
+        "peak_hour": peak_h, "peak_hour_total": int(round(io(peak_a))),
+        "peak_hour_share": share(io(peak_a), tot),
+        "peak_hour_calls": int(round(peak_a[0])), "active_hours": len(hours),
+    }
+    report["profiles"] = [
+        {"name": lbl, "total": int(round(io(x))), "share": share(io(x), tot),
+         "calls": int(round(x[0])), "hit": hit_null(x[3], x[1])}
+        for lbl, x in sorted(((lbl, agg(rs)) for lbl, rs in group(day, lambda r: r[11]).items()),
+                             key=lambda kv: -io(kv[1]))
+    ]
+    report["categories"] = [
+        {"name": task, "total": int(round(io(x))), "share": share(io(x), tot),
+         "calls": int(round(x[0])), "avg": round(io(x) / x[0]) if x[0] else 0,
+         "hit": hit_null(x[3], x[1])}
+        for task, x in sorted(((t, agg(rs)) for t, rs in group(day, lambda r: r[7]).items()),
+                              key=lambda kv: -io(kv[1]))
+    ]
+    report["models"] = [
+        {"name": name, "total": int(round(io(x))), "share": share(io(x), tot),
+         "calls": int(round(x[0])), "hit": hit_null(x[3], x[1])}
+        for name, x in sorted(((n, agg(rs)) for n, rs in group(day, lambda r: r[9]).items()),
+                              key=lambda kv: -io(kv[1]))
+    ]
+    report["hours"] = [
+        {"hour": h, "total": int(round(io(x))), "share": share(io(x), tot),
+         "calls": int(round(x[0]))}
+        for h, x in hours
+    ]
+    ranked = sorted(group(day, lambda r: r[7]).items(), key=lambda kv: -agg(kv[1])[1])
+    report["miss_attribution"] = [
+        {"name": task, "hit": hit_null(x[3], x[1]), "miss": int(round(x[1])),
+         "share": share(x[1], a[1])}
+        for task, x in ((t, agg(rs)) for t, rs in ranked[:6])
+    ]
+    warm = [s for s in by_session(day) if s["calls"] >= 20]
+    report["cache"] = {
+        "overall_hit": hit_null(a[3], a[1]), "cache_read": int(round(a[3])),
+        "prompt_total": int(round(a[1] + a[3])), "long_sessions": len(warm),
+        "long_hit": hit_null(sum(s["cache"] for s in warm), sum(s["input"] for s in warm)) if warm else None,
+        "long_miss_share": share(sum(s["input"] for s in warm), a[1]) if warm else None,
+    }
+    src_map: dict = {}
+    for r in day:
+        sid, prof = r[8], (r[11] if len(r) > 11 else "default")
+        src = ((meta.get((prof, sid)) or {}).get("source")) or "unknown"
+        slot = src_map.setdefault(src, [0, 0])
+        slot[0] += r[1] or 0
+        slot[1] += (r[2] or 0) + (r[4] or 0) + (r[3] or 0)
+    report["sources"] = [
+        {"name": s, "calls": int(round(v[0])), "tokens": int(round(v[1])),
+         "share": share(v[1], tot)}
+        for s, v in sorted(src_map.items(), key=lambda kv: -kv[1][1])
+    ]
+    sess_burn: dict = {}
+    for key, rs in group(day, lambda r: ((r[11] if len(r) > 11 else "default"), r[8])).items():
+        sess_burn[key] = sum((r[2] or 0) + (r[4] or 0) + (r[3] or 0) for r in rs)
+    report["sessions"] = []
+    for s in sorted(by_session(day), key=lambda s: -sess_burn.get((s["profile"], s["sid"]), 0))[:limit]:
+        title = ((meta.get((s["profile"], s["sid"])) or {}).get("title")) or s["sid"]
+        report["sessions"].append({
+            "profile": s["profile"], "sid": s["sid"], "title": title,
+            "total": int(round(sess_burn.get((s["profile"], s["sid"]), s["total"]))),
+            "calls": int(round(s["calls"])), "task": s["task"],
+            "hit": hit_null(s["cache"], s["input"]),
+            "first": hhmm(s["first"]), "last": hhmm(s["last"]),
+        })
+    snap = session_stats(day, meta, raw=raw_in_window(raw, lo, hi))
+    report["session_stats"] = {
+        "count": snap["count"], "avg_calls": round(snap["avg_calls"], 1),
+        "avg_tokens": round(snap["avg_tokens"]), "peak_context": snap["peak_context"],
+        "context_slope": int(round(context_slope(day, raw=raw_in_window(raw, lo, hi)))),
+    }
+    trend = trend_series(day, rows, days=7)
+    report["trend"] = [{"date": d, "total": int(round(v))} for d, v in trend]
+
+    lo_ts, hi_ts = day[0][0] - 1, max(r[10] for r in day) + 1
+    tools, roles, _split = load_all_messages(lo_ts, hi_ts, profile=profile)
+    allchars = sum(r[2] for r in roles)
+    report["tools"] = {
+        "total_chars": allchars,
+        "total_tokens_est": tool_tok(allchars),
+        "chars_per_token": SKILL_CHARS_PER_TOKEN,
+        "tool_share": share(sum(t[2] for t in tools), allchars),
+        "rows": [{"name": n, "count": c, "chars": ch, "tokens_est": tool_tok(ch),
+                  "share": share(ch, sum(t[2] for t in tools))}
+                 for n, c, ch in tools[:8]],
+    }
+    report["skills"] = skills_block(lo, hi)
+
+    # 浪费侧：HUSK 省了多少、同一文件被反复读了几次、review 贵不贵
+    waste: dict = {}
+    hs = husk_stats(lo, hi)
+    if hs:
+        waste["husk"] = hs
+    if kind != "all":
+        rp = tool_repeats(lo, hi, profile=profile)
+        if rp["calls"]:
+            waste["repeats"] = rp
+        slope = context_slope(day, raw=raw_in_window(raw, lo, hi))
+        # 「新内容 = 未命中」和「工具输出」是不是同一件事：量级对齐说明工具输出就是主体
+        tool_tok_est = tool_tok(sum(t[2] for t in tools))
+        waste["miss_vs_tools"] = {
+            "miss_input": int(round(a[1])), "tool_tokens_est": tool_tok_est,
+            "ratio": (a[1] / tool_tok_est) if tool_tok_est else 0.0,
+            "context_per_call": int(round(slope)),
+        }
+    report["waste"] = waste
+    report["review"] = review_budget(day)
+    _span_days = len({g8date(r[0]) for r in day})
+    report["anomaly"] = anomaly(tot, rows,
+                                day_iso=g8date(max(r[0] for r in day)).isoformat(),
+                                single_day=_span_days <= 1)
+
+    T = agg(rows)
+    report["cumulative"] = {
+        "calls": int(round(T[0])), "total": int(round(io(T))),
+        "billed": int(round(io_billed(T))), "cache_read": int(round(T[3])),
+        "reasoning": int(round(T[5])),
+        "days": len({g8date(r[0]) for r in rows}),
+        "first": hhmm(min(r[0] for r in rows)) if rows else None,
+        "last": hhmm(max(r[10] for r in rows)) if rows else None,
+    }
+    if PROFILE_ERRORS:
+        report["warnings"] = list(PROFILE_ERRORS)
+    return report
+
+
 def skill_lines(lo: float, hi: float) -> list[str]:
     """【技能调用频次】文本块。独立于 state.db：模型零调用时也要能显示。"""
     sk = skill_calls(lo, hi)
@@ -893,7 +1545,7 @@ def render_plain(rows, all_rows, args) -> str:
     if SUBTITLE:
         L.append(SUBTITLE)
     L.append(f"窗口 {label}")
-    L.append(f"覆盖 {span} · GMT+8 · 生成于 {now8.strftime('%Y-%m-%d %H:%M')}")
+    L.append(f"覆盖 {span} · {tz_text()} · 生成于 {now8.strftime('%Y-%m-%d %H:%M')}")
 
     _dbs = discover_dbs(profile=getattr(args, "profile", None))
     if len(_dbs) > 1 or getattr(args, "profile", None):
@@ -921,6 +1573,14 @@ def render_plain(rows, all_rows, args) -> str:
     L.append(f"  调用 {fmt(a[0])} 次")
     L.append(f"  总 tokens {fmt(tot)} = 读 {fmt(a[1] + a[3])}（缓存 {fmt(a[3])} + 未命中 {fmt(a[1])}）+ 写 {fmt(a[2])}")
     L.append(f"  非缓存（输入+输出，不含缓存读）{fmt(io_billed(a))} tokens · 缓存写入 {fmt(a[4])} · 推理 {fmt(a[5])}")
+    # 分摊口径的对照：跨午夜的行会被摊到真实日期，和「整行归 first_seen」会差值
+    if RAW_ROWS:
+        attrib = session_attrib_total(RAW_ROWS, lo, hi)
+        if attrib and abs(attrib - tot) / max(tot, 1) > 0.005:
+            L.append(
+                f"  口径 日内分摊（按消息时间密度，估算）· 整行归会话起始日 {fmt(attrib)}"
+                f" · 差 {int(attrib - tot):+,}"
+            )
 
     # 按 Profile
     prof_groups = group(day, lambda r: r[11])
@@ -930,8 +1590,8 @@ def render_plain(rows, all_rows, args) -> str:
         for lbl, rs in sorted(prof_groups.items(), key=lambda kv: -io(agg(kv[1]))):
             x = agg(rs)
             L.append(
-                f"  {lbl:<12} {io(x):>10}  {share(io(x), tot):>5.1f}%   "
-                f"{fmt(x[0]):>5} 次 · 命中 {hit(x[3], x[1]):>4.1f}%"
+                f"  {lbl:<12} {fmt(io(x)):>12}  {share(io(x), tot):>5.1f}%   "
+                f"{fmt(x[0]):>5} 次 · 命中 {hit_txt(x[3], x[1], 0):>4}"
             )
         known = [lbl for lbl, _ in discover_dbs()]
         zero = [p for p in known if p not in prof_groups]
@@ -942,11 +1602,12 @@ def render_plain(rows, all_rows, args) -> str:
     peak_h, peak_a = max(hours, key=lambda t: io(t[1]))
     L.append("")
     L.append("【消耗结构】")
-    L.append(f"  提示侧缓存命中率 {share(a[3], a[1] + a[3]):.1f}%   ← 越高越省")
+    L.append(f"  提示侧缓存命中率 {hit_txt(a[3], a[1])}   ← 越高越省")
     L.append(
-        f"  读 {share(a[3] + a[1], tot):.1f}%（缓存 {share(a[3], tot):.1f}% + 未命中 {share(a[1], tot):.1f}%）"
-        f" · 写 {share(a[2], tot):.1f}% · 推理/输出 {share(a[5], a[2]):.1f}%"
+        f"  占总量：缓存读 {share(a[3], tot):.1f}% · 未命中 {share(a[1], tot):.1f}%"
+        f" · 输出 {share(a[2], tot):.1f}%"
     )
+    L.append(f"  推理 ÷ 输出 {share(a[5], a[2]):.1f}%（另一个维度：想的部分占写出的多少）")
     L.append(f"  平均每次调用 {fmt(round(tot / a[0])) if a[0] else 0} tokens")
     L.append(f"  最重时段 {peak_h:02d}:00 · {fmt(io(peak_a))} ({share(io(peak_a), tot):.0f}%) · {fmt(peak_a[0])} 次")
     L.append(f"  活跃时段 {len(hours)} 个小时段")
@@ -958,28 +1619,28 @@ def render_plain(rows, all_rows, args) -> str:
     for task, rs in sorted(by.items(), key=lambda kv: -io(agg(kv[1]))):
         x = agg(rs)
         L.append(
-            f"  {task:<18} {io(x):>10}  {share(io(x), tot):>5.1f}%  "
+            f"  {task:<18} {fmt(io(x)):>12}  {share(io(x), tot):>5.1f}%  "
             f"{fmt(x[0]):>5} 次 · 均 {fmt(round(io(x) / x[0])) if x[0] else 0} · "
-            f"命中 {hit(x[3], x[1]):>4.1f}%"
+            f"命中 {hit_txt(x[3], x[1], 0):>4}"
         )
 
     # 缓存命中拆解：头部命中率是加权平均，这里把它拆开 —— 谁在拖、拖多少
     L.append("")
     L.append("【缓存命中拆解】")
-    L.append(f"  整体 {hit(a[3], a[1]):.1f}% · 命中读 {fmt(a[3])} / 总 prompt {fmt(a[1] + a[3])}")
+    L.append(f"  整体 {hit_txt(a[3], a[1])} · 命中读 {fmt(a[3])} / 总 prompt {fmt(a[1] + a[3])}")
     warm = [s for s in by_session(day) if s["calls"] >= 20]
     if warm:
         wc = sum(s["cache"] for s in warm)
         wi = sum(s["input"] for s in warm)
         L.append(
-            f"  长会话(≥20 次调用) {hit(wc, wi):.1f}% · 其未命中占全窗口 {share(wi, a[1]):.1f}%"
+            f"  长会话(≥20 次调用) {hit_txt(wc, wi)} · 其未命中占全窗口 {share(wi, a[1]):.1f}%"
         )
-    L.append("  未命中归因（按未命中 input 降序）")
+    L.append("  未命中归因（这一块只算未命中 input，别和上面按类别的总 tokens 对账）")
     ranked = sorted(by.items(), key=lambda kv: -agg(kv[1])[1])
     for task, rs in ranked[:6]:
         x = agg(rs)
         L.append(
-            f"    {task:<18} 命中 {hit(x[3], x[1]):>5.1f}%  "
+            f"    {task:<18} 命中 {hit_txt(x[3], x[1], 0):>5}  "
             f"未命中 {fmt(x[1]):>10}  ({share(x[1], a[1]):>5.1f}%)"
         )
     if len(ranked) > 6:
@@ -993,16 +1654,16 @@ def render_plain(rows, all_rows, args) -> str:
     for name, rs in sorted(mods.items(), key=lambda kv: -io(agg(kv[1]))):
         x = agg(rs)
         L.append(
-            f"  {name:<34} {io(x):>10}  {share(io(x), tot):>5.1f}%  "
-            f"{fmt(x[0]):>5} 次 · 命中 {share(x[3], x[1] + x[3]):.0f}%"
+            f"  {name:<34} {fmt(io(x)):>12}  {share(io(x), tot):>5.1f}%  "
+            f"{fmt(x[0]):>5} 次 · 命中 {hit_txt(x[3], x[1], 0):>4}"
         )
 
     # 时段分布
     L.append("")
-    L.append("【时段分布 GMT+8】")
+    L.append(f"【时段分布 {tz_text()}】")
     for h, x in hours:
         bar = "▪" * max(1, round(share(io(x), tot) / 2)) if io(x) else ""
-        L.append(f"  {h:02d}:00  {io(x):>10}  {share(io(x), tot):>5.1f}%  {bar}")
+        L.append(f"  {h:02d}:00  {fmt(io(x)):>12}  {share(io(x), tot):>5.1f}%  {bar}")
 
     # 会话
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
@@ -1017,37 +1678,41 @@ def render_plain(rows, all_rows, args) -> str:
             L.append(
                 f"  {tag + title:<18} {hhmm(s['first'])} → {hhmm(s['last'])}  "
                 f"{fmt(s['total']):>10}  {fmt(s['calls']):>4} 次 · {s['task']} · "
-                f"命中 {hit(s['cache'], s['input']):.0f}%"
+                f"命中 {hit_txt(s['cache'], s['input'], 0)}"
             )
         rest = sess[args.limit:]
         if rest:
             L.append(f"  另有 {len(rest)} 个会话，合计 {fmt(sum(s['total'] for s in rest))} tokens")
 
-    # 工具结果体量
+    # 工具结果体量（一次扫描同时拿到合并视图与按 profile 拆分，别扫两遍）
     lo_ts, hi_ts = (day[0][0] - 1, max(r[10] for r in day) + 1)
-    tools, roles = load_messages(lo_ts, hi_ts, profile=getattr(args, "profile", None))
+    tools, roles, split = load_all_messages(lo_ts, hi_ts, profile=getattr(args, "profile", None))
+    tool_chars_total = sum(t[2] for t in tools)
     if tools:
-        tchars = sum(t[2] for t in tools)
+        tchars = tool_chars_total
         rchars = {r[0]: r[2] for r in roles}
         allchars = sum(rchars.values())
         L.append("")
         L.append("【工具结果体量（messages 同窗口）】")
         L.append(
-            f"  合计 {fmt(allchars)} 字符 · tool 占 {share(tchars, allchars):.1f}% · "
+            f"  合计 {fmt(allchars)} 字符 ≈ {fmt(tool_tok(allchars))} tok（估算 {SKILL_CHARS_PER_TOKEN:g} 字符/tok）"
+            f" · tool 占 {share(tchars, allchars):.1f}% · "
             f"assistant {fmt(rchars.get('assistant', 0))} · user {fmt(rchars.get('user', 0))}"
         )
         for name, n, chars in tools[:8]:
-            L.append(f"  {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符  {share(chars, tchars):>5.1f}%")
+            L.append(
+                f"  {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符 ≈{ktok(tool_tok(chars)):>6} tok  "
+                f"{share(chars, tchars):>5.1f}%"
+            )
 
-    # 新维度段落
-    meta_all = load_session_meta(profile=getattr(args, "profile", None))
+    # 新维度段落（meta_all 在上面「会话」段已经取过，这里不再重复查库）
     src_rows = by_source(day, meta_all)
     if src_rows:
         L.append("")
         L.append("【按来源(触发方式)】 谁在点火")
         for s, c, tk in src_rows:
             L.append(f"  {s:<12} {fmt(c):>5} 次 · {fmt(tk):>10} tokens")
-    st = session_stats(day, meta_all)
+    st = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
     L.append("")
     L.append("【会话画像】 一口气烧多深")
     L.append(f"  会话数 {st['count']} · 平均调用 {st['avg_calls']:.1f} · 平均 tokens {fmt(round(st['avg_tokens']))} · 峰值上下文 {fmt(st['peak_context'])}")
@@ -1075,11 +1740,7 @@ def render_plain(rows, all_rows, args) -> str:
     L.append("【近 7 天趋势】 尾巴拖出来的热痕")
     for d, tk in daily_series(all_rows, days=7):
         L.append(f"  {d}  {fmt(tk)} tokens")
-    # 工具结果体量拆成按 profile 小节
-    split = load_messages_per_profile(lo_ts, hi_ts)
-    if getattr(args, "profile", None):
-        keep = {lbl for lbl, _ in discover_dbs(profile=args.profile)}
-        split = {k: v for k, v in split.items() if k in keep}
+    # 工具结果体量拆成按 profile 小节（split 来自上面同一次扫描）
     if split:
         L.append("")
         L.append("【工具结果体量（按 Profile）】")
@@ -1088,6 +1749,9 @@ def render_plain(rows, all_rows, args) -> str:
             L.append(f"  {prof}: 合计 {fmt(tchars)} 字符")
             for name, n, chars in tools[:5]:
                 L.append(f"    {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符")
+    # 浪费与异常（HUSK 省了多少 / 重复调用 / review 成本 / 异常判据）
+    L.extend(waste_lines(lo, hi, day, all_rows, tchars=tool_chars_total,
+                         kind=kind_of(args), profile=getattr(args, "profile", None)))
     # 技能调用频次（来自 usage-full 自己的账本 state/tool_calls.sqlite）
     L.extend(skill_lines(lo, hi))
 
@@ -1169,7 +1833,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     f_title, f_section = font(60, True), font(36, True)
     f_label, f_body, f_small = font(26), font(29), font(22)
     f_value, f_kpi = font(33, True), font(49, True)
-    now = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M GMT+8")
+    now = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M ") + tz_text()
 
     def compact(n):
         n = float(n)
@@ -1234,7 +1898,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     tops = top_sessions(day, meta_all, limit=min(args.limit, 5))
     src_tot = by_source(day, meta_all)
     sources = by_source_task(day, meta_all, top=8)
-    stats = session_stats(day, meta_all)
+    stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
     series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
@@ -1263,6 +1927,39 @@ def render_image(rows, all_rows, args, path: str) -> str:
         share(sources[0][2], total) if sources else 0.0,
         share(tops[0]["total"], total) if tops else 0.0,
     )
+    # 顶部不重复 KPI 卡的数字：追加的是「看数不顺眼时该干什么」的那两句
+    _rv_ins = review_budget(day)
+    _an_ins = anomaly(total, all_rows, day_iso=_today_iso,
+                      single_day=len({g8date(r[0]) for r in day}) <= 1)
+    if _an_ins["flag"]:
+        _ins_segs.append(f"⚠ 今日是近 {_an_ins['days']} 天 p90 的 {_an_ins['ratio']:.1f} 倍")
+    if _rv_ins["calls"] and _rv_ins["share"] >= 8:
+        _ins_segs.append(f"background_review 占 {_rv_ins['share']:.0f}%，可抬 skills.creation_nudge_interval")
+
+    # 浪费与异常：省下来的 / 白花的 / 是否反常（横排 4 列，和「累计至今」同节奏）
+    _waste_pairs = []
+    _hs_png = husk_stats(lo, hi)
+    if _hs_png:
+        _waste_pairs.append((
+            "HUSK 压缩",
+            f"{fmt(_hs_png['calls'])} 次 · 省 {compact(_hs_png['saved_tokens'])} tok"
+            f"（{_hs_png['save_share']:.1f}%）"))
+    if not getattr(args, "all", False):
+        _rp_png = tool_repeats(lo, hi, profile=getattr(args, "profile", None))
+        if _rp_png["rows"]:
+            _waste_pairs.append((
+                "重复调用",
+                f"{len(_rp_png['rows'])} 组 · 冗余 {fmt(_rp_png['repeat_calls'])} 次"))
+    if _rv_ins["calls"]:
+        _waste_pairs.append((
+            "background_review",
+            f"占 {_rv_ins['share']:.1f}% · 均 {compact(_rv_ins['per_call'])}"))
+    if _an_ins["days"] >= 5:
+        _waste_pairs.append((
+            "异常判据",
+            f"{_an_ins['ratio']:.2f}× 近 {_an_ins['days']} 天 p90"
+            + (" · 偏高" if _an_ins["flag"] else " · 正常")))
+    waste_h = 196 if _waste_pairs else 0
     _dm = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     _ins_lines = wrap_segs(lambda t: _dm.textlength(t, font=f_body), _ins_segs, W - 2 * M - 100)
     _ins_h = 34 + 40 * len(_ins_lines)
@@ -1297,8 +1994,10 @@ def render_image(rows, all_rows, args, path: str) -> str:
     y5 = ym + miss_row_h + 26
     hour_h = 410
     y6 = y5 + hour_h + 26
+    yw = y6
+    y7 = yw + (waste_h + 26 if waste_h else 0)
     life_h = 286
-    H = y6 + life_h + 46
+    H = y7 + life_h + 46
     image = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(image)
 
@@ -1331,7 +2030,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     d.rounded_rectangle((M, y0 + 8, M + 14, y0 + 112), 7, fill=AMBER)
     d.text((M + 40, y0), f"{TITLE} · /usagedetails", font=f_title, fill=INK)
     _dbs = discover_dbs(profile=getattr(args, "profile", None))
-    d.text((M + 42, y0 + 80), fit(f"{label}   ·   GMT+8   ·   管线 {len(_dbs)} 个 profile", f_body, 860),
+    d.text((M + 42, y0 + 80), fit(f"{label}   ·   {tz_text()}   ·   管线 {len(_dbs)} 个 profile", f_body, 860),
            font=f_body, fill=MUTED)
     _srcnames = " + ".join(lbl for lbl, _ in _dbs)
     rtext(f"数据源 {_srcnames}   ·   生成于 {now.split(' ')[1]}", W - M - 4, y0 + 80, f_body, DIM)
@@ -1361,7 +2060,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
                fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
     # ── 近 7 天趋势 ────────────────────────────────────────────────────────
-    card(M, yt, W - 2 * M, trend_h, "近 7 天 · 热痕", "GMT+8 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
+    card(M, yt, W - 2 * M, trend_h, "近 7 天 · 热痕", f"{tz_text()} 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
     px, py, pw, ph = M + 50, yt + 140, W - 2 * M - 100, trend_h - 230
     vmax = max((v for _dv, v in series), default=0) or 1
     slot = pw / max(1, len(series))
@@ -1487,7 +2186,9 @@ def render_image(rows, all_rows, args, path: str) -> str:
         _skmax = max((r["view"] + r["edit"] for r in _sk_rows), default=1) or 1
         for i, r in enumerate(_sk_rows):
             yy = ym + 132 + i * 58
-            d.text((_sx + 38, yy), fit(r["name"], f_label, _sw - 38 - 300), font=f_label, fill=INK)
+            _nm, _nw = str(r["name"]), _sw - 38 - 260
+            _nf = f_label if d.textlength(_nm, font=f_label) <= _nw else f_small
+            d.text((_sx + 38, yy), fit(_nm, _nf, _nw), font=_nf, fill=INK)
             rtext(f"看 {r['view']} · 改 {r['edit']} · "
                   + (f"≈{ktok(r.get('tok', 0))}" if r.get("chars") else "体量 —"),
                   _sx + _sw - 38, yy + 2, f_small, MUTED)
@@ -1495,23 +2196,49 @@ def render_image(rows, all_rows, args, path: str) -> str:
                 AMBER if r["view"] >= r["edit"] else BLUE)
 
     # ── 时段分布 ───────────────────────────────────────────────────────────
-    card(M, y5, W - 2 * M, hour_h, "时段分布", "GMT+8 · 读+写 tokens")
+    # 只有几个时段有数据时，24 格会把 80% 画成空白：改为「只画有数据的区间 + 折叠说明」，
+    # 并在柱顶标数值（和近 7 天热痕一致，两个同类图表不能一个标数字一个不标）。
+    _hkeys = sorted(hours)
+    _hfold = False
+    if _hkeys and len(_hkeys) < 16:
+        # 只画真的有记录的时段：留空刻度会跟副标题打架（「画 00–03」但 03 是空的）
+        _hshow = _hkeys
+        _hfold = True
+    else:
+        _hshow = list(range(24))
+    _hsub = f"{tz_text()} · 读+写 tokens"
+    if _hfold:
+        _hsub += (f" · 只画有记录的 {len(_hshow)} 个时段"
+                  f"（{_hshow[0]:02d}–{_hshow[-1]:02d}），其余 {24 - len(_hshow)} 小时为空")
+    card(M, y5, W - 2 * M, hour_h, "时段分布", _hsub)
     plot_x, plot_y, plot_w, plot_h = M + 50, y5 + 140, W - 2 * M - 100, 190
     hmax = max((io(v) for v in hours.values()), default=0)
-    slot = plot_w / 24
-    for hour in range(24):
+    slot = plot_w / max(1, len(_hshow))
+    _bar_room = 0.86          # 顶部 14% 留给数值标签，否则最高柱会把标签顶出卡片
+    for _i, hour in enumerate(_hshow):
         amount = io(hours[hour]) if hour in hours else 0
-        bh = int(plot_h * amount / hmax) if hmax else 0
-        bx, bw = int(plot_x + hour * slot + slot * .2), max(8, int(slot * .58))
+        bh = int(plot_h * _bar_room * amount / hmax) if hmax else 0
+        bx, bw = int(plot_x + _i * slot + slot * .2), max(8, int(slot * .58))
         if bh:
             d.rounded_rectangle((bx, plot_y + plot_h - bh, bx + bw, plot_y + plot_h), 5,
                                 fill=AMBER if amount == hmax else TH["bar2b"])
+            _vl = compact(amount)
+            d.text((int(bx + bw / 2 - d.textlength(_vl, font=f_small) / 2),
+                    int(plot_y + plot_h - bh - 32)), _vl, font=f_small, fill=MUTED)
         hl = f"{hour:02d}"
         d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(plot_y + plot_h + 18)),
                hl, font=f_small, fill=DIM)
     d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=TH["axis"], width=2)
 
-    card(M, y6, W - 2 * M, life_h, "累计至今", "全部记账窗口")
+    if waste_h:
+        card(M, yw, W - 2 * M, waste_h, "浪费与异常", "省下来的 / 白花的 / 是否反常")
+        _wiw = (W - 2 * M - 76) // max(1, len(_waste_pairs))
+        for _i, (_wk, _wv) in enumerate(_waste_pairs):
+            _wx = M + 38 + _i * _wiw
+            d.text((_wx, yw + 112), _wk, font=f_small, fill=MUTED)
+            d.text((_wx, yw + 146), fit(_wv, f_body, _wiw - 30), font=f_body, fill=INK)
+
+    card(M, y7, W - 2 * M, life_h, "累计至今", "全部记账窗口")
     def _life_num_t(n) -> str:
         return compact(n) if n >= 1_000_000 else fmt(n)
 
@@ -1525,13 +2252,14 @@ def render_image(rows, all_rows, args, path: str) -> str:
     iw = (W - 2 * M - 76) // 5
     for i, (name, value) in enumerate(vals):
         x = M + 38 + i * iw
-        d.text((x, y6 + 104), name, font=f_small, fill=MUTED)
-        rtext(fit(value, f_value, iw - 20), x + iw - 24, y6 + 144, f_value, INK)
-    d.line((M + 38, y6 + life_h - 84, W - M - 38, y6 + life_h - 84), fill=LINE, width=1)
-    d.text((M + 38, y6 + life_h - 70), footer_line(), font=f_body, fill=MUTED)
+        # 标签与数值共用同一个右边界：以前标签左对齐、数值右对齐，五列看着像两行无关的字
+        rtext(fit(name, f_small, iw - 20), x + iw - 24, y7 + 104, f_small, MUTED)
+        rtext(fit(value, f_value, iw - 20), x + iw - 24, y7 + 144, f_value, INK)
+    d.line((M + 38, y7 + life_h - 84, W - M - 38, y7 + life_h - 84), fill=LINE, width=1)
+    d.text((M + 38, y7 + life_h - 70), footer_line(), font=f_body, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
           f" · 总 tokens = 读(缓存+未命中) + 写",
-          W - M - 38, y6 + life_h - 64, f_small, DIM)
+          W - M - 38, y7 + life_h - 64, f_small, DIM)
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     image.save(path, "PNG", optimize=True)
@@ -1595,10 +2323,10 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     tops = top_sessions(day, meta_all, limit=min(args.limit, 4))
     src_tot = by_source(day, meta_all)
     sources = by_source_task(day, meta_all, top=4)
-    stats = session_stats(day, meta_all)
+    lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
+    stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo_m, hi_m))
     series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
-    lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     split = load_messages_per_profile(lo_m, hi_m)
     if getattr(args, "profile", None):
         keep = {lbl for lbl, _ in discover_dbs(profile=args.profile)}
@@ -1620,6 +2348,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         share(sources[0][2], total) if sources else 0.0,
         share(tops[0]["total"], total) if tops else 0.0,
     )
+    # 宽版只有一行结论（insight_line，不折行），追加句子会撑超宽度 → 这里不加。
     # 宽版空间紧：单 profile 6 条 + 其他合并；多 profile 平分前 2
     _per_tool = 2 if _nprof > 1 else 6
     split_rows = tool_rows(split, _per_tool)
@@ -1657,7 +2386,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     d.rounded_rectangle((M, 62, M + 12, 148), 6, fill=AMBER)
     d.text((M + 34, 54), f"{TITLE} · /usagedetails", font=f_title, fill=INK)
     _dbs = discover_dbs(profile=getattr(args, "profile", None))
-    d.text((M + 36, 134), fit(f"{label}   ·   GMT+8   ·   管线 {len(_dbs)} 个 profile", f_body, 900),
+    d.text((M + 36, 134), fit(f"{label}   ·   {tz_text()}   ·   管线 {len(_dbs)} 个 profile", f_body, 900),
            font=f_body, fill=MUTED)
     rtext(f"数据源 {' + '.join(lbl for lbl, _ in _dbs)}   ·   生成于 {now}   ·   {aspect}",
           W - M, 134, f_body, DIM)
@@ -1702,7 +2431,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── B1 左：近 7 天趋势 ─────────────────────────────────────────────────
     tw = 1510
-    card(M, b1_y, tw, b1_h, "近 7 天 · 热痕", "GMT+8 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
+    card(M, b1_y, tw, b1_h, "近 7 天 · 热痕", f"{tz_text()} 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
     plot_x, plot_y = M + 46, b1_y + 128
     plot_w, plot_h = tw - 92, b1_h - 196
     vmax = max((v for _dv, v in series), default=0) or 1
@@ -1727,15 +2456,24 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     # ── B1 右：时段分布 ────────────────────────────────────────────────────
     hw = inner - tw - GAP
     hx = M + tw + GAP
-    card(hx, b1_y, hw, b1_h, "时段分布", "GMT+8 · 读+写 tokens")
+    # 只有几个时段有数据时别铺满 24 格（同样的折叠规则见竖版）
+    _wh = sorted(hours)
+    _wh_sub = f"{tz_text()} · 读+写 tokens"
+    if _wh and len(_wh) < 16:
+        _wh_show, _wh_fold = _wh, True
+        _wh_sub += (f" · 只画有记录的 {len(_wh_show)} 个时段"
+                    f"（{_wh_show[0]:02d}–{_wh_show[-1]:02d}），其余 {24 - len(_wh_show)} 小时为空")
+    else:
+        _wh_show, _wh_fold = list(range(24)), False
+    card(hx, b1_y, hw, b1_h, "时段分布", _wh_sub)
     hpx, hpy = hx + 40, b1_y + 128
     hpw, hph = hw - 80, b1_h - 196
     hmax = max((io(v) for v in hours.values()), default=0)
-    hslot = hpw / 24
-    for hour in range(24):
+    hslot = hpw / max(1, len(_wh_show))
+    for _i, hour in enumerate(_wh_show):
         amount = io(hours[hour]) if hour in hours else 0
-        bh = int(hph * amount / hmax) if hmax else 0
-        bx = int(hpx + hour * hslot + hslot * 0.2)
+        bh = int(hph * 0.86 * amount / hmax) if hmax else 0
+        bx = int(hpx + _i * hslot + hslot * 0.2)
         bw = max(10, int(hslot * 0.6))
         if bh:
             d.rounded_rectangle((bx, hpy + hph - bh, bx + bw, hpy + hph), 6,
@@ -1882,6 +2620,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 # 命令入口
 
 def main() -> None:
+    global RAW_ROWS
     ap = argparse.ArgumentParser(description="Hermes token 用量全量分析")
     ap.add_argument("--date", help="目标 GMT+8 日期 YYYY-MM-DD")
     ap.add_argument("--today", action="store_true", help="今天（默认）")
@@ -1895,7 +2634,20 @@ def main() -> None:
                     help="PNG 版式：tall 竖版（默认）/ 16:9 / 16:10 宽屏")
     ap.add_argument("--theme", default="dark", choices=["dark", "light"],
                     help="PNG 配色：dark 暗色（默认）/ light 亮色")
+    ap.add_argument("--attrib", default=None, choices=list(ATTRIB_MODES),
+                    help="日内归属口径：split 按小时分摊（默认）/ session 整行归会话起始日")
+    ap.add_argument("--tz", help="IANA 时区（默认 Asia/Shanghai，等价于 USAGE_FULL_TZ）")
+    ap.add_argument("--json", action="store_true",
+                    help="输出结构化 JSON（与 dashboard 面板同源，供脚本/告警消费）")
     args = ap.parse_args()
+
+    if args.tz:
+        try:
+            globals()["GMT8"] = ZoneInfo(args.tz)
+        except Exception:
+            print(f"未知时区 {args.tz!r}（要 IANA 名，例如 Asia/Shanghai / Europe/Berlin）",
+                  file=sys.stderr)
+            raise SystemExit(2)
 
     if args.date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
         print(f"date 要用 YYYY-MM-DD（例如 2026-11-01），收到的是「{args.date}」", file=sys.stderr)
@@ -1904,10 +2656,19 @@ def main() -> None:
         print("days 至少是 1", file=sys.stderr)
         raise SystemExit(2)
 
-    rows = load_rows(profile=args.profile)
-    if not rows:
+    raw = load_rows(profile=args.profile)
+    if not raw:
         print("🐾 Hermes Token 用量: 记账表为空，无数据可报。")
         return
+    if args.json:
+        kind = ("all" if args.all else "date" if args.date
+                else f"{args.days}d" if args.days else "today")
+        payload = build_report(kind, args.date, args.limit, args.profile)
+        print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+        return
+    rows, raw = prepare_rows(raw, profile=args.profile, mode=attrib_mode(args))
+    if RAW_ROWS is None:
+        RAW_ROWS = raw
     if args.image is not None:
         if args.image:
             path = args.image

@@ -230,7 +230,7 @@ def test_plain_and_image_actually_use_new_helpers(tmp_path):
     mod = _load(_fixture(tmp_path))
     rows = mod.load_rows()
     names = ["load_session_meta", "by_source", "session_stats", "top_sessions",
-             "daily_series", "load_messages_per_profile"]
+             "daily_series", "load_all_messages", "load_messages_per_profile"]
     calls = _spy(mod, names)
     mod.render_plain(rows, rows, _args())
     plain_calls = set(calls)
@@ -240,8 +240,10 @@ def test_plain_and_image_actually_use_new_helpers(tmp_path):
     image_calls = set(calls)
     assert {"by_source", "session_stats", "daily_series"} <= plain_calls, plain_calls
     assert {"by_source", "daily_series", "top_sessions"} <= image_calls, image_calls
-    # 工具体量按 profile 必须两端都真的调用，不能留 if False 的死代码
-    assert "load_messages_per_profile" in plain_calls, plain_calls
+    # 工具体量按 profile 必须两端都真的调用，不能留 if False 的死代码。
+    # 文本侧 2026-11-18 起改走 load_all_messages（一次扫描同时给合并视图与按 profile
+    # 拆分，省掉重复扫 messages），按 profile 的那份仍必须被消费。
+    assert "load_all_messages" in plain_calls, plain_calls
     assert "load_messages_per_profile" in image_calls, image_calls
 
 

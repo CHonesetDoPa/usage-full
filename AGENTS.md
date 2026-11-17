@@ -47,6 +47,9 @@ cd usage-full && ./install.sh            # 软链到 $HERMES_HOME/plugins/usage-
 | `USAGE_FULL_SCRIPT` | 插件自带 `scripts/usage_full.py` | 显式指定后端脚本 |
 | `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化 JSON；`off` = 强制忽略 |
 | `USAGE_DETAILS_TITLE` / `USAGE_DETAILS_FONT` / `USAGE_DETAILS_GREETINGS` | 空 | 覆盖标题 / 字体 / 短句池 |
+| `USAGE_FULL_TZ` | `Asia/Shanghai` | 时区（IANA 名）；日界线与全部时间标签跟随 |
+| `USAGE_FULL_ATTRIB` | `split` | 日内归属口径：`split` 按消息密度分摊 / `session` 整行归起始日 |
+| `USAGE_HUSK_DB` | `$HERMES_HOME/husk/telemetry.sqlite` | HUSK 压缩账本；缺文件时「浪费与异常」少了 HUSK 那行，其余照常 |
 
 ## 改个性化内容
 
@@ -60,9 +63,10 @@ cp -r local.example local && $EDITOR local/config.json
 
 ```bash
 pip install pytest pillow
-python -m pytest tests -q                 # 期望：全绿（busy_path/daily_entry 依赖缺失时自动跳过）
+python -m pytest tests -q                 # 期望：全绿（conftest 会把缺依赖的用例整文件跳过）
 python tests/test_dashboard_api.py        # 面板后端与命令同源、聚合对账
 python scripts/usage_full.py --days 1     # 直接出纯文本，最快确认数据源通
+python scripts/usage_full.py --days 1 --json | python -m json.tool   # 结构化出口（与面板同源）
 ```
 
 ## 目录速览
@@ -71,6 +75,7 @@ python scripts/usage_full.py --days 1     # 直接出纯文本，最快确认数
 __init__.py            命令注册 / 分发接管 / 图片投递
 scripts/usage_full.py  报表后端（唯一数据源：报表、面板、PNG 都读它）
 dashboard/             面板后端 plugin_api.py + 前端 dist/
+build_report()         scripts/usage_full.py 里的结构化报表：面板 / 文本 / --json 共用
 tool_notes.py          技能调用小账本（post_tool_call 钩子）
 tests/                 全部离线用例（见 tests/README.md）
 install.sh             本文件描述的安装器

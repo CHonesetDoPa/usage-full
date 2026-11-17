@@ -96,7 +96,10 @@ def main() -> int:
     if not today["empty"]:
         _mod = api._load()
         _lo, _hi, _ = _mod.window(api._args("today", None, 5, None))
-        _day = [r for r in _mod.load_rows() if _lo <= r[0] < _hi]
+        # 命令侧也要走日内分摊（prepare_rows），否则比的是「分摊后」vs「整行归日」两种口径
+        _rows, _raw = _mod.prepare_rows(_mod.load_rows(), profile=None,
+                                        mode=_mod.attrib_mode(api._args("today", None, 5, None)))
+        _day = [r for r in _rows if _lo <= r[0] < _hi]
         _cmd = _mod.io(_mod.agg(_day))
         _panel = today["totals"]["total"]
         check("面板总 tokens ≈ 命令总 tokens（同脚本同口径）",

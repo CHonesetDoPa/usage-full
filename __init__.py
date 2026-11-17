@@ -244,7 +244,7 @@ def _remembered_aspect() -> str:
     return val if val in ("tall", "16:9", "16:10") else ""
 
 
-_VALUE_FLAGS = {"--date", "--days", "--limit", "--profile", "--theme"}
+_VALUE_FLAGS = {"--date", "--days", "--limit", "--profile", "--theme", "--tz"}
 
 
 def _parse_args(raw: str) -> tuple:
@@ -286,6 +286,9 @@ def _parse_args(raw: str) -> tuple:
             script_args += ["--aspect", "16:10"]
         elif tok in ("16:9", "169"):
             script_args += ["--aspect", "16:9"]
+        elif tok in ("attrib", "口径", "归属") and nxt.lower() in ("split", "session", "分摊", "会话"):
+            script_args += ["--attrib", "split" if nxt.lower() in ("split", "分摊") else "session"]
+            i += 1
         elif tok.isdigit():
             script_args += ["--days", tok]
         elif tok in _VALUE_FLAGS and nxt:

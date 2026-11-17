@@ -52,6 +52,7 @@
   }
 
   function pct(v, digits) {
+    if (v === null || v === undefined) return "—";
     var x = Number(v) || 0;
     return x.toFixed(digits === undefined ? 1 : digits) + "%";
   }
@@ -357,7 +358,8 @@
 
     var tools = data.tools || { rows: [] };
     var toolRows = (tools.rows || []).map(function (x) {
-      return { name: x.name, count: int(x.count), chars: int(x.chars), share: pct(x.share) };
+      return { name: x.name, count: int(x.count), chars: int(x.chars),
+               tok: x.tokens_est === undefined ? "—" : compact(x.tokens_est), share: pct(x.share) };
     });
 
     var skills = data.skills || { rows: [] };
@@ -371,6 +373,41 @@
     });
 
     var cum = data.cumulative || {};
+
+    var waste = data.waste || {};
+    var review = data.review || {};
+    var anom = data.anomaly || {};
+    var attr = data.attribution || {};
+    var wasteLines = [];
+    if (waste.husk) {
+      wasteLines.push(["HUSK 压缩", int(waste.husk.calls) + " 次 · 原始 ≈" + compact(waste.husk.raw_tokens) +
+        " tok · 压掉 ≈" + compact(waste.husk.saved_tokens) + "（" + pct(waste.husk.save_share) + "）"]);
+    }
+    if (waste.repeats && waste.repeats.rows && waste.repeats.rows.length) {
+      wasteLines.push(["重复调用", "同参数 ≥3 次 " + waste.repeats.rows.length + " 组 · 冗余 " +
+        int(waste.repeats.repeat_calls) + " 次 · " +
+        waste.repeats.rows.slice(0, 3).map(function (r) { return r.tool + "×" + r.count; }).join(" / ")]);
+    }
+    if (waste.miss_vs_tools) {
+      wasteLines.push(["未命中 vs 工具输出", int(waste.miss_vs_tools.miss_input) + " vs ≈" +
+        compact(waste.miss_vs_tools.tool_tokens_est) + " tok · 每次调用上下文 " +
+        compact(waste.miss_vs_tools.context_per_call)]);
+    }
+    if (review.calls) {
+      wasteLines.push(["background_review", int(review.calls) + " 次 · 占 " + pct(review.share) +
+        " · 均 " + compact(review.per_call) + " → " + (review.advice || "")]);
+    }
+    if (anom.days >= 5 && anom.applicable !== false) {
+      wasteLines.push(["异常判据", "今日 = 近 " + anom.days + " 天 p90 的 " + (Number(anom.ratio) || 0).toFixed(2) +
+        "×（p90 " + compact(anom.p90) + "）" + (anom.flag ? " · 异常偏高" : " · 正常")]);
+    }
+    if (attr.mode === "split" && Math.abs(Number(attr.diff) || 0) > 0) {
+      wasteLines.push(["日内归属", "按小时分摊 " + compact(attr.spread_total) + " vs 整行归起始日 " +
+        compact(attr.session_total) + "（差 " + compact(attr.diff) + "）"]);
+    }
+    var wastePanel = wasteLines.length ? h("div", { className: "ud-kv" }, wasteLines.map(function (kv, i) {
+      return h("div", { key: "w-" + i }, h("span", null, kv[0]), h("b", null, kv[1]));
+    })) : null;
 
     return h("div", { className: "ud-page" },
       header,
@@ -443,18 +480,22 @@
           })) : null,
 
         toolRows.length ? h(Panel, {
-          title: "工具结果体量", hint: "合计 " + int(tools.total_chars) + " 字符 · tool 占 " + pct(tools.tool_share)
+          title: "工具结果体量", hint: "合计 " + int(tools.total_chars) + " 字符 ≈" +
+            compact(tools.total_tokens_est) + " tok · tool 占 " + pct(tools.tool_share)
         },
           h(Table, {
             columns: [
               { label: "工具", key: "name" },
               { label: "条数", key: "count", right: true },
               { label: "字符", key: "chars", right: true },
+              { label: "≈tok", key: "tok", right: true, hideSm: true },
               { label: "占比", key: "share", right: true, hideSm: true }
             ],
             rows: toolRows
           })) : null,
 
+
+        wastePanel ? h(Panel, { title: "浪费与异常", hint: "省下来的 / 白花的" }, wasteLines) : null,
         imgUrl ? h(Panel, {
           title: "PNG 报表", wide: true,
           right: h("a", { className: "ud-link", href: imgUrl, download: "usage.png" }, "下载")

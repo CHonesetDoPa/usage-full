@@ -65,6 +65,16 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 /usagedetails 7                     裸数字等价于 days 7
 ```
 
+命令行直跑（不经过机器人）也能出同样的账：
+
+```bash
+scripts/usage_full.py --days 1                # 纯文本
+scripts/usage_full.py --days 1 --json         # 结构化 JSON（面板同源，给脚本/告警用）
+scripts/usage_full.py --today --image         # PNG
+scripts/usage_full.py --attrib session        # 换回旧口径（整行归会话起始日）
+scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
+```
+
 | 参数 | 作用 |
 | --- | --- |
 | （无） | PNG 图片报表，直发 `sendPhoto` |
@@ -76,6 +86,9 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 | `limit N` / `top N` | Top 列表长度 |
 | `profile NAME` | 只看一个 profile |
 | `wide` / `16:9` | 宽屏版式（`wide` = 16:10） |
+| `--json`（CLI） | 结构化报表，字段与 dashboard 面板完全同源 |
+| `--attrib split\|session`（CLI） | 日内归属口径，见下节「跨午夜怎么归日」 |
+| `--tz NAME`（CLI） | 临时时区，等价于 `USAGE_FULL_TZ` |
 | `dark` / `light`（`暗色` / `亮色`） | 配色，选过会记住 |
 | `help` | 打印帮助 |
 
@@ -89,6 +102,18 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 - `messages` —— 用来统计「工具结果体量」，回答「token 到底被什么撑起来的」
 
 多 profile 会自动发现 `$HERMES_HOME/profiles/*/state.db` 一起汇总，可用 `profile NAME` 收窄。一次调用都没有的 profile 会被跳过，读失败的会在报表里标出来而不是静默吞掉。
+
+### 跨午夜怎么归日
+
+`session_model_usage` 是「会话 × 模型 × 类别」的聚合行，一行可能从 23:15 跑到次日 00:22。
+按 `first_seen` 归日的话，整行 token 全算头一天 —— 实测某天账面 56M 里 37M 其实烧在次日凌晨，
+「vs 昨日」「比近 6 日均值」这种结论全被污染（全历史跨午夜行只占 2.3%，却带着 17.3% 的 token）。
+
+默认口径（`attrib=split`）把每条跨小时的记录按 **messages 的时间密度**摊到它覆盖的每个小时，
+再按真实小时/日期聚合：总量守恒，日期和时段都变准，报表里会同时给出「整行归会话起始日」的
+对照数字。`--attrib session`（或本地配置 `"attrib": "session"`）可切回旧口径跟账单核对。
+
+这是**估算**：行内没有逐次调用的时间戳，权重只能用消息密度近似。
 
 口径（与 Hermes 记账一致）：**总 tokens = 读（未命中 input + 缓存读）+ 写（output）**。另外单独给出「非缓存（input+output）」和「缓存写入 / 推理」两项，方便看真实计费面。
 
@@ -104,6 +129,9 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 | `USAGE_DETAILS_FONT` | 自动探测 | 出图字体（TTF/OTF/TTC） |
 | `USAGE_DETAILS_GREETINGS` | 空 | 页脚短句池文件，每行一条，`#` 开头为注释；留空用内置几条 |
 | `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化配置文件路径，见下节；设 `off` 可强制忽略 |
+| `USAGE_FULL_TZ` | `Asia/Shanghai` | 时区（IANA 名），日界线与所有时间标签跟着变 |
+| `USAGE_FULL_ATTRIB` | `split` | 日内归属口径：`split` 分摊 / `session` 旧口径 |
+| `USAGE_HUSK_DB` | `$HERMES_HOME/husk/telemetry.sqlite` | HUSK 压缩账本（决定「浪费与异常」有没有 HUSK 那行） |
 | `TELEGRAM_BOT_TOKEN` | 读 `$HERMES_HOME/.env` | 直发图片用；缺失时自动回落纯文本 |
 
 ### 本地个性化（不进 git）
@@ -157,6 +185,9 @@ brew install --cask font-noto-sans-sc  # macOS
 - `GET /api/plugins/usage-details/report?window=today|7d|all&limit=N`
 - `GET /api/plugins/usage-details/image?window=...` —— 就是那条 PNG
 - `GET /api/plugins/usage-details/health`
+
+面板后端不再自己算账：`plugin_api._build_report` 直接调 `scripts/usage_full.py` 的
+`build_report()`，所以面板、文本、`--json` 三处是同一份 dict（以前是两份平行实现，改一处就漂）。
 
 ## 兼容性与限制
 
