@@ -125,6 +125,9 @@
     var imgTheme = imgThemeState[0], setImgTheme = imgThemeState[1];
     var imgAspectState = useState("tall");
     var imgAspect = imgAspectState[0], setImgAspect = imgAspectState[1];
+    // 「来源 × 类别 / 按类别」切换（默认来源 × 类别：比单看类别细一档）
+    var splitModeState = useState("src");
+    var splitMode = splitModeState[0], setSplitMode = splitModeState[1];
     var menuState = useState(false);
     var menuOpen = menuState[0], setMenuOpen = menuState[1];
 
@@ -294,6 +297,10 @@
       });
     });
 
+    var srcCatRows = (data.sources || []).map(function (x) {
+      return { name: x.name, calls: int(x.calls), tokens: int(x.tokens), share: pct(x.share) };
+    });
+
     var modelRows = (data.models || []).map(function (m) {
       return { name: m.name, total: m.total, share: pct(m.share), calls: int(m.calls), hit: pct(m.hit, 0) };
     });
@@ -335,10 +342,6 @@
         key: "m-" + m.name, name: m.name, share: m.share, value: compact(m.miss),
         meta: "命中 " + pct(m.hit) + " · 占未命中 " + pct(m.share)
       });
-    });
-
-    var srcRows = (data.sources || []).map(function (x) {
-      return { name: x.name, calls: int(x.calls), tokens: int(x.tokens) };
     });
 
     var snap = data.session_stats || {};
@@ -418,8 +421,29 @@
       h("div", { className: "ud-grid" },
         h(Panel, { title: "按 Profile", hint: "谁在烧" },
           profiles.length ? profiles : h("div", { className: "ud-empty" }, "窗口内无记录")),
-        h(Panel, { title: "按类别", hint: "在干什么" },
-          cats.length ? cats : h("div", { className: "ud-empty" }, "窗口内无记录")),
+        h(Panel, {
+          title: splitMode === "src" ? "按来源 × 类别" : "按类别",
+          hint: splitMode === "src" ? "谁在点火" : "在干什么",
+          right: h("div", { className: "ud-pills" },
+            h("button", {
+              className: cls("ud-pill", splitMode === "src" && "active"),
+              onClick: function () { setSplitMode("src"); }
+            }, "来源 × 类别"),
+            h("button", {
+              className: cls("ud-pill", splitMode === "cat" && "active"),
+              onClick: function () { setSplitMode("cat"); }
+            }, "按类别"))
+        },
+          splitMode === "src"
+            ? (srcCatRows.length ? h(Table, {
+                columns: [
+                  { label: "来源 × 类别", key: "name" },
+                  { label: "调用", key: "calls", right: true },
+                  { label: "tokens", key: "tokens", right: true }
+                ],
+                rows: srcCatRows
+              }) : h("div", { className: "ud-empty" }, "窗口内无记录"))
+            : (cats.length ? cats : h("div", { className: "ud-empty" }, "窗口内无记录"))),
 
         h(Panel, { title: "模型 / 通道", wide: true },
           h(Table, {
@@ -454,16 +478,6 @@
           h("div", null, cacheLines,
             h("h3", { className: "ud-sub" }, "未命中归因"),
             miss.length ? miss : h("div", { className: "ud-empty" }, "无"))),
-
-        h(Panel, { title: "按来源", hint: "谁在点火" },
-          h(Table, {
-            columns: [
-              { label: "来源", key: "name" },
-              { label: "调用", key: "calls", right: true },
-              { label: "tokens", key: "tokens", right: true }
-            ],
-            rows: srcRows
-          })),
 
         h(Panel, { title: "会话画像", hint: "一口气烧多深" }, snapshot),
 

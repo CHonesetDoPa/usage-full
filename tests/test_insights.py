@@ -46,15 +46,20 @@ def _mk_home(tmp_path: Path) -> Path:
         );
         """
     )
-    t = _now() - 600
+    # 锚定在「今天 00:02」+ 秒级递进，而不是 now - 600 / -N 小时：
+    # 旧写法在跨零点后 3 小时内会把 s0..s2 全部推到昨天，窗口里查不到 → rewind 断言
+    # 变 0（2026-11-19 00:27 实测就是这个症状，跟被测代码无关）。
+    _day0 = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    t = _day0.timestamp() + 120
     # 三版 prompt：旧 1000 字 → 中 1200 字 → 现役 1500 字
     for i, (h, n) in enumerate((("h1", 1000), ("h2", 1200), ("h3", 1500))):
         con.execute("INSERT INTO system_prompts VALUES (?,?)", (h, "x" * n))
         con.execute(
             "INSERT INTO sessions (id, source, system_prompt_hash, started_at, last_activity_at, rewind_count)"
             " VALUES (?,?,?,?,?,?)",
-            (f"s{i}", "telegram", h, t - (3 - i) * 3600, t - (3 - i) * 3600, 1 if i == 2 else 0),
+            (f"s{i}", "telegram", h, t + i, t + i, 1 if i == 2 else 0),
         )
+    t = _day0.timestamp() + 200          # usage / messages 略晚于会话创建，仍在今日窗口内
     # 两个会话：一个 100k 上下文，一个 200k
     con.execute(
         "INSERT INTO session_model_usage (session_id, model, task, api_call_count, input_tokens,"

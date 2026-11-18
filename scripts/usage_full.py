@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar as _cal
 import json
 import os
 import re
@@ -2094,12 +2095,12 @@ def render_image(rows, all_rows, args, path: str) -> str:
     trend_h = 360
     yt = yk + kpi_h + 26
     y2 = yt + trend_h + 26
-    row2_h = max(260, 196 + 75 * max(len(tasks), len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
+    row2_h = max(260, 196 + 75 * max(1, len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
     y3 = y2 + row2_h + 26
     tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
     lower_h = max(126 + 75 * len(tops) + 22, tool_h)
     y4 = y3 + lower_h + 26
-    model_h = 200 + 62 * len(models)
+    model_h = 236 + 62 * len(models)
     ym = y4 + model_h + 26
     miss_h = 156 + 78 * len(misses) + 34
     # ── 归因左、技能右，同一行（归因常只有 2-4 条，右半本来大片留白）──────
@@ -2116,7 +2117,32 @@ def render_image(rows, all_rows, args, path: str) -> str:
     y6 = y5 + hour_h + 26
     yw = y6
     y7 = yw + (waste_h + 26 if waste_h else 0)
-    life_h = 286
+    # 累计至今：本月月历 + 按月堆叠的总榜竖条。卡片高度必须先算（H 依赖它）
+    _life_day, _life_bill = {}, {}
+    _mon_tot, _mon_bill, _mon_days = {}, {}, {}
+    for _r in all_rows:
+        _ld = g8date(_r[0])
+        _life_day[_ld] = _life_day.get(_ld, 0) + _r[2] + _r[3] + _r[4]
+        _life_bill[_ld] = _life_bill.get(_ld, 0) + _r[2] + _r[3]
+        _mk = (_ld.year, _ld.month)
+        _mon_tot[_mk] = _mon_tot.get(_mk, 0) + _r[2] + _r[3] + _r[4]
+        _mon_bill[_mk] = _mon_bill.get(_mk, 0) + _r[2] + _r[3]
+        _mon_days.setdefault(_mk, set()).add(_ld)
+    _life_ds = sorted(_life_day)
+    _life_vmax = max(_life_day.values(), default=0) or 1
+    _life_grand = sum(_mon_tot.values()) or 1
+    _months_all = sorted(_mon_tot)
+    _months = _months_all[-3:]              # 竖条最多画 3 段，再早的并进说明
+    _life_cell, _life_gap = 34, 8
+    _life_pitch = _life_cell + _life_gap
+    _life_pw = 7 * _life_pitch
+    _cal_month = _months_all[-1] if _months_all else None      # 月历只画本月
+    _life_nrow = 1
+    if _cal_month:
+        _off0 = min(_mon_days[_cal_month]).replace(day=1).weekday()
+        _nd0 = _cal.monthrange(*_cal_month)[1]
+        _life_nrow = (_off0 + _nd0 + 6) // 7
+    life_h = max(150 + 114 + _life_nrow * _life_pitch + 72, 540) + 90
     H = y7 + life_h + 46
     image = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(image)
@@ -2161,21 +2187,34 @@ def render_image(rows, all_rows, args, path: str) -> str:
     for _i, _ln in enumerate(_ins_lines):
         d.text((M + 50, y0 + 136 + _i * 40), _ln, font=f_body, fill=INK)
 
+    # 非缓存 = 未命中 input + 写（旧口径 billed），紧挨总 tokens 让「总量 vs 真实新增」一眼可读
+    billed = io_billed(a)
     kpis = [
-        ("总 tokens", fmt(total), AMBER, delta_txt(total, io(_yest) if _yest else None)),
+        ("总 tokens", compact(total), AMBER, delta_txt(total, io(_yest) if _yest else None)),
+        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK,
+         delta_txt(a[1] + a[3] + a[2], io(_yest) if _yest else None)),
+        ("非缓存", f"{compact(billed)} · {share(billed, total):.0f}%", BLUE,
+         delta_txt(billed, io_billed(_yest) if _yest else None)),
         ("模型调用", fmt(a[0]), BLUE, delta_txt(a[0], _yest[0] if _yest else None)),
         ("缓存命中率", f"{hit(a[3], a[1]):.1f}%", GREEN,
          delta_pp_txt(hit(a[3], a[1]), hit(_yest[3], _yest[1]) if _yest else None)),
-        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK,
-         delta_txt(a[1] + a[3] + a[2], io(_yest) if _yest else None)),
         ("思考 tokens", f"{compact(a[5])} · {share(a[5], a[2]):.0f}%", BLUE,
          delta_txt(a[5], _yest[5] if _yest else None)),
     ]
-    kw = (W - 2 * M - 76) // 5
+    kw = (W - 2 * M - 5 * 19) // 6
+
+    def f_kpi_fit(txt):
+        # 6 卡后每卡 ~326px，长数值（322.2M / 1.5M）49px 放不下 → 自动降一级字号
+        for _s in (49, 42, 36, 30):
+            _f = font(_s, True)
+            if d.textlength(txt, font=_f) <= kw - 56:
+                return _f
+        return font(30, True)
+
     for i, (name, value, color, sub) in enumerate(kpis):
         x = M + i * (kw + 19)
         card(x, yk, kw, kpi_h, name)
-        d.text((x + 28, yk + 96), value, font=f_kpi, fill=color)
+        d.text((x + 28, yk + 96), value, font=f_kpi_fit(value), fill=color)
         d.text((x + 28, yk + 172), fit(sub, f_small, kw - 56), font=f_small,
                fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
@@ -2202,29 +2241,22 @@ def render_image(rows, all_rows, args, path: str) -> str:
     d.line((px, py + ph + 4, px + pw, py + ph + 4), fill=TH["axis"], width=2)
 
     # ── 按类别 / 按来源 ────────────────────────────────────────────────────
-    card(x1, y2, colw, row2_h, "按类别", "token 消耗 · 读（缓存+未命中）+ 写 · 占全天")
-    for i, (name, rs) in enumerate(tasks):
-        aa, yy = agg(rs), y2 + 114 + i * 75
-        d.text((x1 + 38, yy), fit(name, f_label, colw - 38 - 200), font=f_label, fill=INK)
-        rtext(fmt(io(aa)), x1 + colw - 38, yy, f_label, AMBER)
-        d.text((x1 + 38, yy + 34), f"占 {pct(io(aa), total)}", font=f_small, fill=DIM)
-        rtext(f"{fmt(aa[0])} 次", x1 + 250, yy + 34, f_small, DIM)
-        bar(x1 + 38, yy + 64, colw - 76, 7, share(io(aa), total), AMBER)
-
-    card(x2, y2, colw, row2_h, "按来源 × 类别", "谁在点火 · 条长 √ 刻度 · 占全天")
+    # 按类别已并入来源 × 类别（2026-11-19 CC：来源 × 类别更细，不必再单列类别）
+    card(M, y2, W - 2 * M, row2_h, "按来源 × 类别",
+         f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 条长 √ 刻度 · 占全天")
     smax = max((tk for _s, _c, tk in sources), default=0) or 1
+    _srcw = W - 2 * M - 76
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = y2 + 114 + i * 75
-        d.text((x2 + 38, yy), fit(str(src_name), f_label, colw - 38 - 220), font=f_label, fill=INK)
-        rtext(fmt(tk), x2 + colw - 38, yy, f_label, AMBER)
-        d.text((x2 + 38, yy + 34), f"占 {pct(tk, total)}", font=f_small, fill=DIM)
-        rtext(f"{fmt(calls)} 次", x2 + 250, yy + 34, f_small, DIM)
-        bar(x2 + 38, yy + 64, colw - 76, 7, sqrt_share(tk, smax), BLUE)
-    d.line((x2 + 38, y2 + row2_h - 74, x2 + colw - 38, y2 + row2_h - 74), fill=LINE, width=1)
+        d.text((M + 38, yy), fit(str(src_name), f_label, _srcw - 420), font=f_label, fill=INK)
+        rtext(fmt(tk), M + _srcw + 0, yy, f_label, AMBER)
+        d.text((M + 38, yy + 34), f"占 {pct(tk, total)}", font=f_small, fill=DIM)
+        rtext(f"{fmt(calls)} 次", M + 250, yy + 34, f_small, DIM)
+        bar(M + 38, yy + 64, _srcw, 7, sqrt_share(tk, smax), BLUE)
     _stk = sum(tk for _s, _c, tk in src_tot) or 1
-    d.text((x2 + 38, y2 + row2_h - 62),
-           fit(f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 最大来源占 {share(max((tk for _s, _c, tk in src_tot), default=0), _stk):.0f}%",
-               f_small, colw - 76), font=f_small, fill=DIM)
+    d.text((M + 38, y2 + row2_h - 62),
+           fit(f"最大来源占 {share(max((tk for _s, _c, tk in src_tot), default=0), _stk):.0f}%",
+               f_small, _srcw), font=f_small, fill=DIM)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
     card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title · 占全天")
@@ -2275,16 +2307,23 @@ def render_image(rows, all_rows, args, path: str) -> str:
 
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
     card(M, y4, W - 2 * M, model_h, "模型 / 通道", "tokens · 占比 · 调用 · 缓存命中 · 思考占输出")
-    c_tok, c_pct, c_bar, c_call, c_hit, c_rs = M + 820, M + 1030, M + 1150, M + 1440, M + 1570, M + 1700
+    # 列位置按卡片宽度铺开（以前是写死偏移：c_call+130 和 c_hit 撞在同一个 x，
+    # 最右的「思考」只到 M+1780，右边白掉近 280px —— 看着像少了一块）
+    _c_tok, _c_pct = M + 900, M + 1010
+    _c_bar_x, _c_bar_w = M + 1050, 300
+    _c_call, _c_hit, _c_rs = M + 1450, M + 1640, W - M - 38
+    for _lbl, _xr in (("tokens", _c_tok), ("占比", _c_pct), ("调用", _c_call),
+                      ("命中", _c_hit), ("思考", _c_rs)):
+        rtext(_lbl, _xr, y4 + 96, f_small, DIM)
     for i, (name, rs) in enumerate(models):
-        aa, yy = agg(rs), int(y4 + 108 + i * 62)
-        d.text((M + 38, yy), fit(name, f_label, c_tok - M - 80), font=f_label, fill=INK)
-        d.text((c_tok, yy), fmt(io(aa)), font=f_value, fill=INK)
-        d.text((c_pct, yy + 4), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED)
-        bar(c_bar, yy + 10, 220, 12, share(io(aa), total), BLUE)
-        rtext(f"{fmt(aa[0])} 次", c_call + 130, yy + 4, f_small, MUTED)
-        d.text((c_hit, yy + 4), f"命中 {share(aa[3], aa[1] + aa[3]):.0f}%", font=f_small, fill=GREEN)
-        d.text((c_rs, yy + 4), f"思考 {share(aa[5], aa[2]):.0f}%", font=f_small, fill=BLUE)
+        aa, yy = agg(rs), int(y4 + 140 + i * 62)
+        d.text((M + 38, yy), fit(name, f_label, _c_tok - M - 100), font=f_label, fill=INK)
+        rtext(fmt(io(aa)), _c_tok, yy, f_value, INK)
+        rtext(f"{share(io(aa), total):.1f}%", _c_pct, yy + 6, f_small, MUTED)
+        bar(_c_bar_x, yy + 10, _c_bar_w, 12, share(io(aa), total), BLUE)
+        rtext(f"{fmt(aa[0])} 次", _c_call, yy + 6, f_small, MUTED)
+        rtext(f"{share(aa[3], aa[1] + aa[3]):.0f}%", _c_hit, yy + 6, f_small, GREEN)
+        rtext(f"{share(aa[5], aa[2]):.0f}%", _c_rs, yy + 6, f_small, BLUE)
 
     # ── 缓存未命中归因（左半）────────────────────────────────────────────
     card(M, ym, _mw, miss_row_h, "缓存未命中归因",
@@ -2321,20 +2360,10 @@ def render_image(rows, all_rows, args, path: str) -> str:
                 AMBER if r["view"] >= r["edit"] else BLUE)
 
     # ── 时段分布 ───────────────────────────────────────────────────────────
-    # 只有几个时段有数据时，24 格会把 80% 画成空白：改为「只画有数据的区间 + 折叠说明」，
-    # 并在柱顶标数值（和近 7 天热痕一致，两个同类图表不能一个标数字一个不标）。
-    _hkeys = sorted(hours)
-    _hfold = False
-    if _hkeys and len(_hkeys) < 16:
-        # 只画真的有记录的时段：留空刻度会跟副标题打架（「画 00–03」但 03 是空的）
-        _hshow = _hkeys
-        _hfold = True
-    else:
-        _hshow = list(range(24))
-    _hsub = f"{tz_text()} · 读+写 tokens"
-    if _hfold:
-        _hsub += (f" · 只画有记录的 {len(_hshow)} 个时段"
-                  f"（{_hshow[0]:02d}–{_hshow[-1]:02d}），其余 {24 - len(_hshow)} 小时为空")
+    # 固定画满 24 格（2026-11-19 CC 定，推翻了「只画有记录的时段」）：空时段留一道
+    # 占位短柱，刻度不跳号，看的人才知道「这几个小时是真没烧」而不是「图缺了一截」。
+    _hshow = list(range(24))
+    _hsub = f"{tz_text()} · 读+写 tokens · 24 小时刻度，空时段为占位"
     card(M, y5, W - 2 * M, hour_h, "时段分布", _hsub)
     plot_x, plot_y, plot_w, plot_h = M + 50, y5 + 140, W - 2 * M - 100, 190
     hmax = max((io(v) for v in hours.values()), default=0)
@@ -2350,9 +2379,13 @@ def render_image(rows, all_rows, args, path: str) -> str:
             _vl = compact(amount)
             d.text((int(bx + bw / 2 - d.textlength(_vl, font=f_small) / 2),
                     int(plot_y + plot_h - bh - 32)), _vl, font=f_small, fill=MUTED)
+        else:
+            # 占位：紧贴基线的浅色短桩，表达「这个时段有刻度、只是没有量」
+            d.rounded_rectangle((bx, plot_y + plot_h - 6, bx + bw, plot_y + plot_h), 3,
+                                fill=TH["track"])
         hl = f"{hour:02d}"
         d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(plot_y + plot_h + 18)),
-               hl, font=f_small, fill=DIM)
+               hl, font=f_small, fill=DIM if amount else TH["axis"])
     d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=TH["axis"], width=2)
 
     if waste_h:
@@ -2365,23 +2398,120 @@ def render_image(rows, all_rows, args, path: str) -> str:
             d.text((_wx, _wy), _wk, font=f_small, fill=MUTED)
             d.text((_wx, _wy + 34), fit(_wv, f_body, _wiw - 30), font=f_body, fill=INK)
 
-    card(M, y7, W - 2 * M, life_h, "累计至今", "全部记账窗口")
+    card(M, y7, W - 2 * M, life_h, "累计至今",
+         (f"全部记账窗口 · {len(_life_ds)} 天（{_life_ds[0].strftime('%m-%d')} → "
+          f"{_life_ds[-1].strftime('%m-%d')}）· 左：本月月历（格 = 一天、深浅 = 当天 tokens）"
+          f"· 中：按月总榜") if _life_ds else "全部记账窗口")
+
     def _life_num_t(n) -> str:
         return compact(n) if n >= 1_000_000 else fmt(n)
 
-    vals = [
-        ("调用次数", _life_num_t(lifetime[0])),
-        ("总 tokens", _life_num_t(io(lifetime))),
-        ("非缓存", _life_num_t(io_billed(lifetime))),
-        ("推理", _life_num_t(lifetime[5])),
-        ("覆盖天数", f"{len({g8date(r[0]) for r in all_rows})} 天"),
-    ]
-    iw = (W - 2 * M - 76) // 5
-    for i, (name, value) in enumerate(vals):
-        x = M + 38 + i * iw
-        # 标签与数值共用同一个右边界：以前标签左对齐、数值右对齐，五列看着像两行无关的字
-        rtext(fit(name, f_small, iw - 20), x + iw - 24, y7 + 104, f_small, MUTED)
-        rtext(fit(value, f_value, iw - 20), x + iw - 24, y7 + 144, f_value, INK)
+    # ── 左：本月月历。三种格：有记录 = 深浅实心；本月未到 = 空心；非本月 = 实心暗格 ──
+    _my = y7 + 150
+    _today = datetime.now(GMT8).date()
+    if _cal_month:
+        _mk = _cal_month
+        _mx = M + 40
+        d.text((_mx, _my), f"{_mk[0]}-{_mk[1]:02d}", font=f_body, fill=BLUE)
+        d.text((_mx, _my + 40),
+               f"{len(_mon_days[_mk])} 天 · {compact(_mon_tot[_mk])} · 日均 "
+               f"{compact(_mon_tot[_mk] / max(1, len(_mon_days[_mk])))}",
+               font=f_small, fill=MUTED)
+        _hy = _my + 82
+        for _c, _wd in enumerate(("一", "二", "三", "四", "五", "六", "日")):
+            d.text((int(_mx + _c * _life_pitch + _life_cell / 2
+                        - d.textlength(_wd, font=f_small) / 2), _hy), _wd, font=f_small, fill=DIM)
+        _first = min(_mon_days[_mk])
+        _off = _first.replace(day=1).weekday()
+        _nd = _cal.monthrange(*_mk)[1]
+        _gy2 = _hy + 32
+        for _idx in range(_life_nrow * 7):
+            _dd = _idx - _off + 1
+            _x0 = _mx + (_idx % 7) * _life_pitch
+            _y0 = _gy2 + (_idx // 7) * _life_pitch
+            _box = (_x0, _y0, _x0 + _life_cell, _y0 + _life_cell)
+            if not (1 <= _dd <= _nd):
+                # 非本月：实心暗格（比 TRACK 亮一档的石板色，避免和「有数据但量低」的格子混淆）
+                d.rounded_rectangle(_box, 4, fill="#2e394c")
+                continue
+            _day = _first.replace(day=_dd)
+            if _day not in _life_day:
+                # 本月但没到（或当天没有记录）：空心框。边框用 DIM 两像素，
+                # 1px 的 LINE 在深底上几乎看不见，会被读成「暗格」
+                d.rounded_rectangle((_x0 + 1, _y0 + 1, _x0 + _life_cell - 1, _y0 + _life_cell - 1),
+                                    4, outline=DIM, width=2)
+                continue
+            d.rounded_rectangle(_box, 4, fill=TH["track"])
+            _fr = (_life_day[_day] / _life_vmax) ** 0.5
+            _hh = max(6, int(_life_cell * _fr))
+            _v = int(70 + 185 * _fr)
+            d.rounded_rectangle((_x0, _y0 + _life_cell - _hh, _x0 + _life_cell, _y0 + _life_cell),
+                                4, fill=(_v // 3 + 30, _v // 2 + 45, _v))
+        d.text((_mx, _gy2 + _life_nrow * _life_pitch + 16),
+               f"非缓存 {compact(_mon_bill[_mk])} · 占该月 "
+               f"{share(_mon_bill[_mk], _mon_tot[_mk]):.1f}%", font=f_small, fill=MUTED)
+
+    # ── 中：总榜 —— 按月堆叠的竖条（段高 = 该月总量，柱顶 = 累计）───────────
+    _bx = M + 40 + _life_pw + 90
+    # 条顶/条底与月历网格严格同高，否则两个图在纵向各画各的
+    _btop = _my + 114
+    _bh = _life_nrow * _life_pitch - _life_gap
+    d.text((_bx + 158, _btop - 34), f"累计 {_life_num_t(_life_grand)}", font=f_small, fill=INK)
+    d.rounded_rectangle((_bx, _btop, _bx + 130, _btop + _bh), 10, fill=TH["track"])
+    _cy = _btop + _bh
+    for _mi, _mk in enumerate(_months):
+        _seg = max(10, int(_bh * _mon_tot[_mk] / _life_grand))
+        _cy -= _seg
+        _newest = _mi == len(_months) - 1
+        d.rounded_rectangle((_bx, _cy, _bx + 130, _cy + _seg), 10,
+                            fill=BLUE if _newest else TH["bar2b"])
+        d.text((int(_bx + 65 - d.textlength(f"{_mk[1]}月", font=f_small) / 2), _cy + _seg // 2 - 11),
+               f"{_mk[1]}月", font=f_small, fill=BG if _newest else INK)
+    for _i, _mi in enumerate(range(len(_months) - 1, -1, -1)):
+        _mk = _months[_mi]
+        _yy = _btop + 8 + _i * 42
+        # 色标 + 月份：文字和条上那一段靠颜色对上，不靠猜
+        d.rectangle((_bx + 158, _yy + 5, _bx + 172, _yy + 19),
+                    fill=BLUE if _mi == len(_months) - 1 else TH["bar2b"])
+        d.text((_bx + 180, _yy),
+               f"{_mk[1]} 月 · {compact(_mon_tot[_mk])} · 占 "
+               f"{share(_mon_tot[_mk], _life_grand):.1f}%", font=f_small, fill=INK)
+    if len(_months_all) > len(_months):
+        d.text((_bx + 180, _btop + 8 + len(_months) * 42),
+               f"更早 {len(_months_all) - len(_months)} 个月未画", font=f_small, fill=DIM)
+
+    # ── 右：8 个数字 + 双榜（怎么读已去掉，空出来的位置给榜单）───────────────
+    _rx = _bx + 158 + 300
+    _cw = (W - M - 38 - _rx) // 4
+    _ltot = io(lifetime) or 1
+    _ln = len(_life_ds) or 1
+    _kv1 = [("调用次数", _life_num_t(lifetime[0])), ("总 tokens", _life_num_t(io(lifetime))),
+            ("非缓存", _life_num_t(io_billed(lifetime))), ("推理", _life_num_t(lifetime[5]))]
+    _kv2 = [("日均", _life_num_t(_ltot / _ln)),
+            ("峰值日", (max(_life_day.items(), key=lambda kv: kv[1])[0].strftime("%m-%d")
+                        + " · " + _life_num_t(_life_vmax)) if _life_ds else "—"),
+            ("覆盖天数", f"{_ln} 天"), ("会话数", f"{stats['count']}")]
+    for _ri, _kvs in enumerate((_kv1, _kv2)):
+        for _i, (_nm, _val) in enumerate(_kvs):
+            _x = _rx + _i * _cw
+            _yy = y7 + 150 + _ri * 108
+            # 左对齐：标签、数值、下面的双榜共用同一套列左缘
+            d.text((_x, _yy), fit(_nm, f_small, _cw - 30), font=f_small, fill=MUTED)
+            d.text((_x, _yy + 38), fit(_val, f_value, _cw - 30), font=f_value, fill=INK)
+
+    # 双榜左对齐：起点就用数字网格的列左缘，上下共用同一套列边界
+    _ay = y7 + 380
+    _r1, _r2 = _rx, _rx + _cw * 2
+    d.text((_r1, _ay), "最烧的 3 天", font=f_body, fill=INK)
+    for _i, _dt in enumerate(sorted(_life_ds, key=lambda _d: -_life_day[_d])[:3]):
+        d.text((_r1, _ay + 46 + _i * 38),
+               f"{_dt.strftime('%m-%d')}   {_life_num_t(_life_day[_dt])}", font=f_small, fill=INK)
+    d.text((_r2, _ay), "非缓存最多的 3 天", font=f_body, fill=INK)
+    for _i, _db in enumerate(sorted(_life_ds, key=lambda _d: -_life_bill[_d])[:3]):
+        d.text((_r2, _ay + 46 + _i * 38),
+               f"{_db.strftime('%m-%d')}   {_life_num_t(_life_bill[_db])} · 占当天 "
+               f"{share(_life_bill[_db], _life_day[_db]):.1f}%", font=f_small, fill=INK)
+
     d.line((M + 38, y7 + life_h - 84, W - M - 38, y7 + life_h - 84), fill=LINE, width=1)
     d.text((M + 38, y7 + life_h - 70), footer_line(), font=f_body, fill=MUTED)
     rtext(f"会话 {stats['count']} 个 · 平均 {stats['avg_calls']:.1f} 次 · 峰值上下文 {compact(stats['peak_context'])}"
@@ -2525,28 +2655,40 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── KPI 通栏 ───────────────────────────────────────────────────────────
     kpi_y, kpi_h = 232, 190
+    # 同 tall：非缓存紧挨总 tokens，读 / 写随后；长数值自动降字号
+    billed = io_billed(a)
     kpis = [
-        ("总 tokens", fmt(total), AMBER, delta_txt(total, io(_yest_w) if _yest_w else None)),
+        ("总 tokens", compact(total), AMBER, delta_txt(total, io(_yest_w) if _yest_w else None)),
+        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK,
+         delta_txt(a[1] + a[3] + a[2], io(_yest_w) if _yest_w else None)),
+        ("非缓存", f"{compact(billed)} · {share(billed, total):.0f}%", BLUE,
+         delta_txt(billed, io_billed(_yest_w) if _yest_w else None)),
         ("模型调用", fmt(a[0]), BLUE, delta_txt(a[0], _yest_w[0] if _yest_w else None)),
         ("缓存命中率", f"{hit(a[3], a[1]):.1f}%", GREEN,
          delta_pp_txt(hit(a[3], a[1]), hit(_yest_w[3], _yest_w[1]) if _yest_w else None)),
-        ("读 / 写", f"{compact(a[1] + a[3])} / {compact(a[2])}", INK,
-         delta_txt(a[1] + a[3] + a[2], io(_yest_w) if _yest_w else None)),
         ("思考 tokens", f"{compact(a[5])} · {share(a[5], a[2]):.0f}%", BLUE,
          delta_txt(a[5], _yest_w[5] if _yest_w else None)),
     ]
-    kw = (W - 2 * M - 4 * GAP) // 5
+    kw = (W - 2 * M - 5 * GAP) // 6
+
+    def f_kpi_fit(txt):
+        for _s in (px(34), px(30), px(26), px(22)):
+            _f = font(_s, True)
+            if d.textlength(txt, font=_f) <= kw - 60:
+                return _f
+        return font(px(22), True)
+
     for i, (name, value, color, sub) in enumerate(kpis):
         x = M + i * (kw + GAP)
         card(x, kpi_y, kw, kpi_h, name)
-        d.text((x + 30, kpi_y + 74), value, font=f_kpi, fill=color)
+        d.text((x + 30, kpi_y + 74), value, font=f_kpi_fit(value), fill=color)
         d.text((x + 30, kpi_y + 150), fit(sub, f_small, kw - 60), font=f_small,
                fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
     # ── 版面骨架 ───────────────────────────────────────────────────────────
     inner = W - 2 * M
     b1_y = kpi_y + kpi_h + GAP
-    b3_h = max(96 + 34 * max(0, max(len(tasks), len(sources)) - 1) + 56, 204)
+    b3_h = max(96 + 34 * max(0, len(sources) - 1) + 56, 300)
     free = H - b1_y - 70   # 底部留出页脚线与问候语的位置
     ROW_H = 58             # 会话卡一行：标题 + 详情 + 呼吸
     _remain = free - b3_h - 2 * GAP
@@ -2583,15 +2725,9 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     # ── B1 右：时段分布 ────────────────────────────────────────────────────
     hw = inner - tw - GAP
     hx = M + tw + GAP
-    # 只有几个时段有数据时别铺满 24 格（同样的折叠规则见竖版）
-    _wh = sorted(hours)
-    _wh_sub = f"{tz_text()} · 读+写 tokens"
-    if _wh and len(_wh) < 16:
-        _wh_show, _wh_fold = _wh, True
-        _wh_sub += (f" · 只画有记录的 {len(_wh_show)} 个时段"
-                    f"（{_wh_show[0]:02d}–{_wh_show[-1]:02d}），其余 {24 - len(_wh_show)} 小时为空")
-    else:
-        _wh_show, _wh_fold = list(range(24)), False
+    # 固定画满 24 格（同竖版）：空时段留占位短桩，刻度不跳号
+    _wh_sub = f"{tz_text()} · 读+写 tokens · 24 小时刻度，空时段为占位"
+    _wh_show = list(range(24))
     card(hx, b1_y, hw, b1_h, "时段分布", _wh_sub)
     hpx, hpy = hx + 40, b1_y + 128
     hpw, hph = hw - 80, b1_h - 196
@@ -2605,9 +2741,11 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         if bh:
             d.rounded_rectangle((bx, hpy + hph - bh, bx + bw, hpy + hph), 6,
                                 fill=AMBER if amount == hmax else TH["bar2b"])
+        else:
+            d.rounded_rectangle((bx, hpy + hph - 6, bx + bw, hpy + hph), 3, fill=TH["track"])
         hl = f"{hour:02d}"
         d.text((int(bx + bw / 2 - d.textlength(hl, font=f_small) / 2), int(hpy + hph + 14)),
-               hl, font=f_small, fill=DIM)
+               hl, font=f_small, fill=DIM if amount else TH["axis"])
 
     # ── B2：会话 / 工具 / 模型 ─────────────────────────────────────────────
     # 宽版画布高度固定，三张卡共用 b2_h。这里的原则：宁可少列几条，也不许把行距
@@ -2692,17 +2830,11 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         rtext(f"{share(aa[5], aa[2]):.0f}%", mx + w_mod - 30, yy, f_row, BLUE)
 
     # ── B3：按类别 / 按来源 / 累计 ─────────────────────────────────────────
-    w_cat, w_src = 800, 760
-    w_life = inner - w_cat - w_src - 2 * GAP
-    card(M, b3_y, w_cat, b3_h, "按类别", "token 消耗 · 读（缓存+未命中）+ 写")
-    for i, (name, rs) in enumerate(tasks):
-        aa, yy = agg(rs), int(b3_y + 96 + i * 34)
-        d.text((M + 30, yy), fit(name, f_row, 300), font=f_row, fill=INK)
-        rtext(fmt(io(aa)), M + w_cat - 110, yy, f_row, AMBER)
-        rtext(f"{share(io(aa), total):.0f}%", M + w_cat - 30, yy, f_row, MUTED)
-
-    sx = M + w_cat + GAP
-    card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火")
+    # 按类别并入来源 × 类别（2026-11-19）：来源维度更细，单列一张类别卡是重复信息
+    w_src = 980
+    w_life = inner - w_src - GAP
+    sx = M
+    card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火 · 触发方式 × 任务类别")
     smax = max([tk for _s, _c, tk in sources], default=1) or 1
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = int(b3_y + 96 + i * 34)
@@ -2712,24 +2844,80 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         rtext(pct(tk, total, 0), sx + w_src - 30, yy, f_row, MUTED)
 
     lx = sx + w_src + GAP
-    card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口")
-    lw = (w_life - 60) // 3
+    card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口 · 含日均与峰值单日")
+    lw = (w_life - 60) // 4
     def _life_num(n) -> str:
         """大数字收成 4.6B / 242M，六宫格才不会因为位数不同显得参差。"""
         return compact(n) if n >= 1_000_000 else fmt(n)
 
+    _wlday: dict = {}
+    for _r in all_rows:
+        _wld = g8date(_r[0])
+        _wlday[_wld] = _wlday.get(_wld, 0) + _r[2] + _r[3] + _r[4]
+    _wlpeak_day, _wlpeak_val = (max(_wlday.items(), key=lambda kv: kv[1]) if _wlday else (None, 0))
+    _wln = len(_wlday) or 1
     lvals = [
         ("调用次数", _life_num(lifetime[0])), ("总 tokens", _life_num(io(lifetime))),
         ("非缓存", _life_num(io_billed(lifetime))),
-        ("推理", _life_num(lifetime[5])), ("覆盖天数", f"{len({g8date(r[0]) for r in all_rows})} 天"),
+        ("推理", _life_num(lifetime[5])),
+        ("日均", _life_num(io(lifetime) / _wln)),
+        ("峰值" + (_wlpeak_day.strftime(" %m-%d") if _wlpeak_day else ""), _life_num(_wlpeak_val)),
+        ("覆盖天数", f"{_wln} 天"),
         ("会话数", f"{stats['count']}"),
     ]
+    # 宽版也画本月月历（tall 版那块的小号版）：格子 24 / 间距 6
+    _wm_tot, _wm_days = {}, {}
+    for _r in all_rows:
+        _d8 = g8date(_r[0])
+        _k = (_d8.year, _d8.month)
+        _wm_tot[_k] = _wm_tot.get(_k, 0) + _r[2] + _r[3] + _r[4]
+        _wm_days.setdefault(_k, set()).add(_d8)
+    _wmx = lx + 30
+    _wmy = b3_y + 92
+    _wcell, _wgap = 24, 6
+    _wnrow = 1
+    if _wm_days:
+        _wk = max(_wm_days)
+        _wfirst = min(_wm_days[_wk])
+        _woff = _wfirst.replace(day=1).weekday()
+        _wnd = _cal.monthrange(*_wk)[1]
+        _wnrow = (_woff + _wnd + 6) // 7
+        _wvmax = max(_wm_tot.values()) or 1
+        # 卡高固定 → 格子按可用高度自适应，别让 6 行月历顶出卡底
+        _wavail = b3_h - 92 - 26 - 16
+        _wpitch = max(18, min(_wcell + _wgap, _wavail // max(1, _wnrow)))
+        _wcell = _wpitch - _wgap
+        for _c, _wd in enumerate(("一", "二", "三", "四", "五", "六", "日")):
+            d.text((int(_wmx + _c * _wpitch + _wcell / 2 - d.textlength(_wd, font=f_small) / 2),
+                    _wmy), _wd, font=f_small, fill=DIM)
+        for _idx in range((( _woff + _wnd + 6) // 7) * 7):
+            _dd = _idx - _woff + 1
+            _x0 = _wmx + (_idx % 7) * _wpitch
+            _y0 = _wmy + 26 + (_idx // 7) * _wpitch
+            _box = (_x0, _y0, _x0 + _wcell, _y0 + _wcell)
+            if not (1 <= _dd <= _wnd):
+                d.rounded_rectangle(_box, 3, fill="#2e394c")
+                continue
+            _day = _wfirst.replace(day=_dd)
+            if _day not in _wm_days[_wk] and _day not in _wlday:
+                d.rounded_rectangle((_x0 + 1, _y0 + 1, _x0 + _wcell - 1, _y0 + _wcell - 1),
+                                    3, outline=DIM, width=2)
+                continue
+            d.rounded_rectangle(_box, 3, fill=TH["track"])
+            _fr = (_wlday.get(_day, 0) / (_wlpeak_val or 1)) ** 0.5
+            _hh = max(5, int(_wcell * max(_fr, 0.25)))
+            _v = int(70 + 185 * _fr)
+            d.rounded_rectangle((_x0, _y0 + _wcell - _hh, _x0 + _wcell, _y0 + _wcell), 3,
+                                fill=(_v // 3 + 30, _v // 2 + 45, _v))
+    _wpitch = _wpitch if _wm_days else _wcell + _wgap
+    _wvx = _wmx + 7 * _wpitch + 44
+    _wlw = (lx + w_life - 30 - _wvx) // 4
     for i, (name, value) in enumerate(lvals):
-        col, row = i % 3, i // 3
-        x = lx + 30 + col * lw
-        yy = int(b3_y + 92 + row * 56)
-        d.text((x, yy), name, font=f_small, fill=MUTED)
-        rtext(fit(value, f_row, lw - 24), x + lw - 16, yy + 26, f_row, INK)
+        col, row = i % 4, i // 4
+        x = _wvx + col * _wlw
+        yy = int(b3_y + 96 + row * 66)
+        d.text((x, yy), fit(name, f_small, _wlw - 20), font=f_small, fill=MUTED)
+        rtext(fit(value, f_row, _wlw - 24), x + _wlw - 16, yy + 26, f_row, INK)
 
     # ── 页脚 ───────────────────────────────────────────────────────────────
     d.line((M, H - 46, W - M, H - 46), fill=LINE, width=1)
