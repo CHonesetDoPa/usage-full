@@ -2100,7 +2100,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
     lower_h = max(126 + 75 * len(tops) + 22, tool_h)
     y4 = y3 + lower_h + 26
-    model_h = 236 + 62 * len(models)
+    model_h = 248 + 62 * len(models)
     ym = y4 + model_h + 26
     miss_h = 156 + 78 * len(misses) + 34
     # ── 归因左、技能右，同一行（归因常只有 2-4 条，右半本来大片留白）──────
@@ -2309,21 +2309,30 @@ def render_image(rows, all_rows, args, path: str) -> str:
     card(M, y4, W - 2 * M, model_h, "模型 / 通道", "tokens · 占比 · 调用 · 缓存命中 · 思考占输出")
     # 列位置按卡片宽度铺开（以前是写死偏移：c_call+130 和 c_hit 撞在同一个 x，
     # 最右的「思考」只到 M+1780，右边白掉近 280px —— 看着像少了一块）
-    _c_tok, _c_pct = M + 900, M + 1010
-    _c_bar_x, _c_bar_w = M + 1050, 300
-    _c_call, _c_hit, _c_rs = M + 1450, M + 1640, W - M - 38
+    # 列位：名字 → 长条 → 5 个数字等距铺到右边界。以前数字从 M+900 才开始，
+    # 名字和第一个数字之间空着 800 多 px，看着像中间少了一块
+    _c_bar_x, _c_bar_w = M + 528, 520   # 轨道收在 M+1048；tokens 最宽的 10 位数左缘约 M+1098，留 50px 呼吸
+    _c_tok, _c_pct, _c_call, _c_hit, _c_rs = M + 1288, M + 1470, M + 1652, M + 1834, W - M - 38
+    # 行内所有数字共用同一条基线（anchor="rs"）：大号 tokens 与小号百分比以前是
+    # 「顶部对齐 + 手调 +6」，缩放后每行都像小字浮在数字上面
+    _base_off = 26
     for _lbl, _xr in (("tokens", _c_tok), ("占比", _c_pct), ("调用", _c_call),
                       ("命中", _c_hit), ("思考", _c_rs)):
-        rtext(_lbl, _xr, y4 + 96, f_small, DIM)
+        # 「次」不再跟数字：右缘统一到列边界
+        d.text((_xr, y4 + 104), _lbl, font=f_small, fill=DIM, anchor="rs")
     for i, (name, rs) in enumerate(models):
-        aa, yy = agg(rs), int(y4 + 140 + i * 62)
-        d.text((M + 38, yy), fit(name, f_label, _c_tok - M - 100), font=f_label, fill=INK)
-        rtext(fmt(io(aa)), _c_tok, yy, f_value, INK)
-        rtext(f"{share(io(aa), total):.1f}%", _c_pct, yy + 6, f_small, MUTED)
-        bar(_c_bar_x, yy + 10, _c_bar_w, 12, share(io(aa), total), BLUE)
-        rtext(f"{fmt(aa[0])} 次", _c_call, yy + 6, f_small, MUTED)
-        rtext(f"{share(aa[3], aa[1] + aa[3]):.0f}%", _c_hit, yy + 6, f_small, GREEN)
-        rtext(f"{share(aa[5], aa[2]):.0f}%", _c_rs, yy + 6, f_small, BLUE)
+        aa, yy = agg(rs), int(y4 + 152 + i * 62)
+        _by = yy + _base_off
+        d.text((M + 38, _by), fit(name, f_label, _c_bar_x - M - 90), font=f_label, fill=INK,
+               anchor="ls")
+        d.text((_c_tok, _by), fmt(io(aa)), font=f_value, fill=INK, anchor="rs")
+        d.text((_c_pct, _by), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED, anchor="rs")
+        bar(_c_bar_x, yy + 12, _c_bar_w, 12, share(io(aa), total), BLUE)
+        d.text((_c_call, _by), fmt(aa[0]), font=f_small, fill=MUTED, anchor="rs")
+        _h = share(aa[3], aa[1] + aa[3])
+        d.text((_c_hit, _by), f"{_h:.0f}%", font=f_small,
+               fill=GREEN if _h >= 50 else (AMBER if _h > 0 else DIM), anchor="rs")
+        d.text((_c_rs, _by), f"{share(aa[5], aa[2]):.0f}%", font=f_small, fill=BLUE, anchor="rs")
 
     # ── 缓存未命中归因（左半）────────────────────────────────────────────
     card(M, ym, _mw, miss_row_h, "缓存未命中归因",
