@@ -1776,7 +1776,7 @@ def _decorate(text: str, width: int = 54) -> str:
             room = width - _dw(body) - 1
             # 标题自己就快占满一行（比如【技能调用频次】带统计摘要）时不再补线，
             # 否则只剩一两个「─」，比不补更难看
-            out.append(body + (" " + "─" * room if room >= 6 else ""))
+            out.append(body + (" " + "-" * room if room >= 6 else ""))
         else:
             out.append(line)
     return "\n".join(out)
@@ -1803,7 +1803,7 @@ def render_plain(rows, all_rows, args) -> str:
         _tail = (f"数据源 {len(_dbs)} 个 profile（{', '.join(lbl for lbl, _ in _dbs)}）"
                  f" · " + _tail)
     L.append(_tail)
-    L.append("━" * 54)
+    L.append("=" * 54)
 
     if LIVE_BLOCK:
         L.append("")
