@@ -2261,39 +2261,53 @@ def render_image(rows, all_rows, args, path: str) -> str:
            fit(f"最大来源占 {share(max((tk for _s, _c, tk in src_tot), default=0), _stk):.0f}%",
                f_small, _srcw), font=f_small, fill=DIM)
 
-    # 右：来源 × 小时热力
+    # 右：来源×类别 × 24 小时热力 —— 行与左侧列表同一行、同一个键，逐行可对照；
+    # 每行按自身峰值归一（不然 telegram 95% 会把别的行压成全黑）
     _hmeta = load_session_meta(profile=getattr(args, "profile", None))
-    _src_hour = {}
+    _pair_hour = {}
     for r in day:
         prof = r[11] if len(r) > 11 else "default"
         m = _hmeta.get((prof, r[8]))
         _src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
         _hh = datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour
-        _slot = _src_hour.setdefault(str(_src), {})
+        _key = (str(_src), str(r[7] or "main"))
+        _slot = _pair_hour.setdefault(_key, {})
         _slot[_hh] = _slot.get(_hh, 0) + (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
-    _heat = sorted(_src_hour.items(), key=lambda kv: -sum(kv[1].values()))[:6]
     _hcell = (W - M - 38 - _hx) / 24
-    _hy2 = y2 + 168
-    _hch = 26
+    _hch = 52
     for _c in range(24):
         if _c % 4 == 0:
-            d.text((int(_hx + _c * _hcell), _hy2 - 26), f"{_c:02d}", font=f_small, fill=DIM)
-    for _i, (_src, _slot) in enumerate(_heat):
-        _yy = _hy2 + _i * (_hch + 8)
-        d.text((_hx - 14, _yy + 2), fit(str(_src), f_small, 150), font=f_small, fill=INK,
-               anchor="ra")
+            d.text((int(_hx + _c * _hcell + _hcell / 2 - 12), y2 + 88), f"{_c:02d}",
+                   font=f_small, fill=DIM)
+    _listed = set()
+    for src_name, *_ in sources:
+        if "·" in str(src_name):
+            _a, _b = str(src_name).split("·", 1)
+            _listed.add((_a, _b))
+    for i, (src_name, calls, tk) in enumerate(sources):
+        if "·" in str(src_name):
+            _a, _b = str(src_name).split("·", 1)
+            _slot = _pair_hour.get((_a, _b), {})
+        else:
+            # 「其他」行：把没被上面各组覆盖的键都并进来，热力行才不留空
+            _slot = {}
+            for _k, _v in _pair_hour.items():
+                if _k not in _listed:
+                    for _h, _vv in _v.items():
+                        _slot[_h] = _slot.get(_h, 0) + _vv
+        _yy = y2 + 114 + i * 75
         _rowmax = max(_slot.values()) or 1
         for _c in range(24):
             _v = _slot.get(_c, 0)
             _x0 = int(_hx + _c * _hcell)
             _box = (_x0 + 1, _yy, _x0 + int(_hcell) - 1, _yy + _hch)
             if not _v:
-                d.rounded_rectangle(_box, 3, fill=TH["track"])
+                d.rounded_rectangle(_box, 4, fill=TH["track"])
                 continue
             _fr = (_v / _rowmax) ** 0.5
             # 蓝色系单色渐变：暗 (34,58,92) → 亮 (150,200,255)，和月历同一套语言
             _col = (int(34 + 116 * _fr), int(58 + 142 * _fr), int(92 + 163 * _fr))
-            d.rounded_rectangle(_box, 3, fill=_col)
+            d.rounded_rectangle(_box, 4, fill=_col)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
     card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title · 占全天")
