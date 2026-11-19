@@ -234,7 +234,6 @@ GROUP BY 1 ORDER BY 3 DESC
 # --------------------------------------------------------------------------
 
 def discover_dbs(home=None, profile=None) -> list[tuple[str, str]]:
-    global PROFILE_ERRORS
     if home is None:
         home = os.environ.get("HERMES_HOME") or HERE
     home = os.path.abspath(home)
@@ -276,9 +275,15 @@ def discover_dbs(home=None, profile=None) -> list[tuple[str, str]]:
     return all_dbs
 
 
-def load_rows(profile=None, home=None) -> list[tuple]:
-    global PROFILE_ERRORS
-    PROFILE_ERRORS = []
+def load_rows(profile=None, home=None, errors=None) -> list[tuple]:
+    """读所有 profile 的用法行。
+
+    ``errors`` 传进来一个 list 就用它收各库的读失败信息 —— 面板在线程池里并发
+    跑时，模块全局 ``PROFILE_ERRORS`` 会被别的请求清空/串台（2026-11-20 修）。
+    不传则退回全局，兼容 CLI 单进程调用。
+    """
+    sink = PROFILE_ERRORS if errors is None else errors
+    sink.clear()
     dbs = discover_dbs(home=home, profile=profile)
     out: list[tuple] = []
     for label, path in dbs:
@@ -289,7 +294,7 @@ def load_rows(profile=None, home=None) -> list[tuple]:
             finally:
                 con.close()
         except sqlite3.Error as e:
-            PROFILE_ERRORS.append(f"{label}: {e}")
+            sink.append(f"{label}: {e}")
             continue
         for r in rows:
             out.append(tuple(r) + (label,))
@@ -1552,7 +1557,8 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
             f"build_report: kind={kind!r} 时 date={date_iso!r} 会被忽略 —— "
             f"要看某一天请传 kind='date'")
     ns = _report_args(kind, date_iso, limit, profile)
-    raw = load_rows(profile=profile)
+    _load_errors: list[str] = []
+    raw = load_rows(profile=profile, errors=_load_errors)
     rows, raw = prepare_rows(raw, profile=profile, mode=attrib_mode(ns))
     lo, hi, label = window(ns)
     day = [r for r in rows if lo <= r[0] < hi]
@@ -1734,8 +1740,8 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
         "first": hhmm(min(r[0] for r in rows)) if rows else None,
         "last": hhmm(max(r[10] for r in rows)) if rows else None,
     }
-    if PROFILE_ERRORS:
-        report["warnings"] = list(PROFILE_ERRORS)
+    if _load_errors:
+        report["warnings"] = list(_load_errors)
     return report
 
 
@@ -1782,7 +1788,10 @@ def _decorate(text: str, width: int = 54) -> str:
     return "\n".join(out)
 
 
-def render_plain(rows, all_rows, args) -> str:
+def render_plain(rows, all_rows, args, raw_rows=None) -> str:
+    # raw_rows = 未摊分的原始行（峰值上下文、旧口径对照要用）。显式传参而不是读模块
+    # 全局 RAW_ROWS：面板在线程池里并发出图时，全局会被别的请求覆盖（2026-11-20）。
+    _raw_all = raw_rows if raw_rows is not None else RAW_ROWS
     lo, hi, label = window(args)
     day = [r for r in rows if lo <= r[0] < hi]
     L: list[str] = []
@@ -1828,8 +1837,8 @@ def render_plain(rows, all_rows, args) -> str:
     L.append(f"  总 tokens {fmt(tot)} = 读 {fmt(a[1] + a[3])}（缓存 {fmt(a[3])} + 未命中 {fmt(a[1])}）+ 写 {fmt(a[2])}")
     L.append(f"  非缓存（输入+输出，不含缓存读）{fmt(io_billed(a))} tokens · 缓存写入 {fmt(a[4])} · 推理 {fmt(a[5])}")
     # 分摊口径的对照：跨午夜的行会被摊到真实日期，和「整行归 first_seen」会差值
-    if RAW_ROWS:
-        attrib = session_attrib_total(RAW_ROWS, lo, hi)
+    if _raw_all:
+        attrib = session_attrib_total(_raw_all, lo, hi)
         if attrib and abs(attrib - tot) / max(tot, 1) > 0.005:
             L.append(
                 f"  口径 日内分摊（按消息时间密度，估算）· 整行归会话起始日 {fmt(attrib)}"
@@ -1966,7 +1975,7 @@ def render_plain(rows, all_rows, args) -> str:
         L.append("【按来源(触发方式)】 谁在点火")
         for s, c, tk in src_rows:
             L.append(f"  {s:<12} {fmt(c):>5} 次 · {fmt(tk):>10} tokens")
-    st = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
+    st = session_stats(day, meta_all, raw=raw_in_window(_raw_all, lo, hi))
     L.append("")
     L.append("【会话画像】 一口气烧多深")
     L.append(f"  会话数 {st['count']} · 平均调用 {st['avg_calls']:.1f} · 平均 tokens {fmt(round(st['avg_tokens']))} · 峰值上下文 {fmt(st['peak_context'])}")
@@ -2005,7 +2014,7 @@ def render_plain(rows, all_rows, args) -> str:
                 L.append(f"    {name:<16} {fmt(n):>5} 条  {fmt(chars):>10} 字符")
     # 常驻 prompt / 单位产出 / 上下文健康（2026-11-18 换掉「浪费与异常」）
     L.extend(insight_lines(lo, hi, day, roles=roles,
-                           raw=raw_in_window(RAW_ROWS, lo, hi),
+                           raw=raw_in_window(_raw_all, lo, hi),
                            profile=getattr(args, "profile", None)))
     # 技能调用频次（来自 usage-full 自己的账本 state/tool_calls.sqlite）
     L.extend(skill_lines(lo, hi))
@@ -2057,8 +2066,9 @@ def theme_of(args) -> dict:
     return THEMES.get(str(getattr(args, "theme", "dark") or "dark").lower(), THEMES["dark"])
 
 
-def render_image(rows, all_rows, args, path: str) -> str:
+def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     """Render the existing aggregates as one deterministic PNG report."""
+    _raw_all = raw_rows if raw_rows is not None else RAW_ROWS
     from PIL import Image, ImageDraw, ImageFont
 
     lo, hi, label = window(args)
@@ -2099,7 +2109,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
         return f"{int(n):,}"
 
     if getattr(args, "aspect", "tall") in ("16:9", "16:10") and day:
-        return _render_wide(rows, all_rows, args, path, day, label)
+        return _render_wide(rows, all_rows, args, path, day, label, raw_rows=raw_rows)
 
     if not day:
         _lo, _hi, _ = window(args)
@@ -2192,7 +2202,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     src_tot = by_source(day, meta_all)
     # PNG 里 <1% 的组并进「其他」（2026-11-19 CC）；文本与 dashboard 仍是全量
     sources = merge_under_one_pct(by_source_task(day, meta_all, top=8), io(agg(day)))
-    stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
+    stats = session_stats(day, meta_all, raw=raw_in_window(_raw_all, lo, hi))
     # Top N 之外还剩多少：卡片要补一行「其他 N 个会话」，否则读者会以为全天只有这 5 个
     # （文本版一直有「另有 N 个会话」，PNG 漏了）
     _sess_rest = max(0, stats["count"] - len(tops))
@@ -2238,7 +2248,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     _tools_png, _roles_png = load_messages(lo_m, hi_m, profile=getattr(args, "profile", None))
     _ps_png = prompt_stats(lo, hi, getattr(args, "profile", None))
     _ef_png = efficiency_stats(day, _roles_png)
-    _hc_png = health_stats(day, raw_in_window(RAW_ROWS, lo, hi), lo, hi,
+    _hc_png = health_stats(day, raw_in_window(_raw_all, lo, hi), lo, hi,
                            getattr(args, "profile", None))
     _eff_pairs = []
     if _ps_png:
@@ -2741,8 +2751,9 @@ def render_image(rows, all_rows, args, path: str) -> str:
 ASPECTS = {"tall": None, "16:9": 1440, "16:10": 1600}
 
 
-def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
+def _render_wide(rows, all_rows, args, path: str, day, label: str, raw_rows=None) -> str:
     """宽屏版：宽度 2560，高度锁死（16:9 → 1440，16:10 → 1600）。"""
+    _raw_all = raw_rows if raw_rows is not None else RAW_ROWS
     from PIL import Image, ImageDraw, ImageFont
 
     aspect = getattr(args, "aspect", "tall")
@@ -2795,7 +2806,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
                                     key=lambda kv: -io(agg(kv[1]))),
                              lambda rs: io(agg(rs)), io(agg(day)), cap=5)
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
-    stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo_m, hi_m))
+    stats = session_stats(day, meta_all, raw=raw_in_window(_raw_all, lo_m, hi_m))
     series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
     split = load_messages_per_profile(lo_m, hi_m)
@@ -3161,7 +3172,6 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 # 命令入口
 
 def main() -> None:
-    global RAW_ROWS
     ap = argparse.ArgumentParser(description="Hermes token 用量全量分析")
     ap.add_argument("--date", help="目标 GMT+8 日期 YYYY-MM-DD")
     ap.add_argument("--today", action="store_true", help="今天（默认）")
@@ -3216,8 +3226,6 @@ def main() -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
         return
     rows, raw = prepare_rows(raw, profile=args.profile, mode=attrib_mode(args))
-    if RAW_ROWS is None:
-        RAW_ROWS = raw
     if args.image is not None:
         if args.image:
             path = args.image
@@ -3233,9 +3241,9 @@ def main() -> None:
             else:
                 slug = datetime.now(GMT8).strftime("%Y-%m-%d")
             path = os.path.join(HERE, "cache", "usage", f"usage-{slug}-{datetime.now(GMT8):%H%M%S}.png")
-        print(render_image(rows, rows, args, path))
+        print(render_image(rows, rows, args, path, raw_rows=raw))
         return
-    print(render_plain(rows, rows, args))
+    print(render_plain(rows, rows, args, raw_rows=raw))
 
 
 if __name__ == "__main__":

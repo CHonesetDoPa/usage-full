@@ -280,12 +280,12 @@ def image(window: str = Query("today"), date: Optional[str] = Query(None),
         # （11-19：318.0M vs 439.5M）。这里和 CLI 一样先 prepare_rows，并把未摊分的
         # 行交给模块——峰值上下文与旧口径对照只能用原始行。
         rows, raw = mod.prepare_rows(raw_rows, profile=prof, mode=mod.attrib_mode(ns))
-        mod.RAW_ROWS = raw
         slug = "all" if kind == "all" else (d or (kind if kind != "today" else time.strftime("%Y-%m-%d")))
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         path = CACHE_DIR / f"usage-{slug}-{aspect.replace(':', 'x')}-{theme}-{time.strftime('%H%M%S')}.png"
         try:
-            mod.render_image(rows, rows, ns, str(path))
+            # raw 走参数传给渲染器：以前写 mod.RAW_ROWS 全局，面板并发时会串台
+            mod.render_image(rows, rows, ns, str(path), raw_rows=raw)
         except SystemExit:
             raise HTTPException(status_code=404, detail=f"未找到 profile {only!r}")
         if not path.is_file():
