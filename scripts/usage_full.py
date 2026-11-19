@@ -40,6 +40,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+# 子模块对象本身也要露出来：测试打补丁走 mod.uf_data.xxx = ...，不是薄壳上的副本
+import uf_data  # noqa: F401
+import uf_png  # noqa: F401
+import uf_text  # noqa: F401
+
 # 三个子模块的公开名字原样回到本模块：外部（dashboard/plugin_api.py 用
 # spec_from_file_location 加载本文件、tests 直接读属性）不必改任何引用。
 from uf_data import *          # noqa: F401,F403
