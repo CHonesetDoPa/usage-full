@@ -688,18 +688,40 @@ def by_source_task(rows, meta=None, top: int = 8) -> list[tuple]:
     return out
 
 
+def group_with_rest(pairs, measure, total, min_share: float = 0.01, cap: int | None = None):
+    """按占比把小组并入「其他」——先分类再合并，绝不先截断。
+
+    pairs 必须是 [(name, rows)] 且已按 measure 降序。`cap` 只限制 ≥min_share 的行数，
+    超出的照样落进「其他」。2026-11-20 审计抓到 PNG 模型卡写成 `sorted(...)[:6]` 再合并：
+    第 7 名往后的模型整条消失，11-19 少算 60 次调用（头部 2,847 vs 模型卡 2,787）。
+    """
+    big, rest = [], []
+    for name, rs in pairs:
+        if measure(rs) / (total or 1) >= min_share:
+            big.append((name, rs))
+        else:
+            rest.append(rs)
+    if cap is not None and len(big) > cap:
+        rest = [rs for _n, rs in big[cap:]] + rest
+        big = big[:cap]
+    if rest:
+        big.append(("其他", [r for rs in rest for r in rs]))
+    return big
+
+
 def merge_under_one_pct(items, total, min_share: float = 0.01) -> list[tuple]:
     """PNG 专用：占比 <1% 的组并入「其他」（文本与 dashboard 保留全量）。
 
     items: [(label, calls, tokens)]；返回按 tokens 降序、「其他」恒排最后。
+    上游若已经给了一行「其他 N 种」，一并吸收——否则会并出两个同名「其他」。
     """
     big, small_c, small_t = [], 0, 0
     for lbl, c, t in items:
-        if t / (total or 1) >= min_share:
-            big.append((lbl, c, t))
-        else:
+        if str(lbl).startswith("其他") or t / (total or 1) < min_share:
             small_c += c
             small_t += t
+        else:
+            big.append((lbl, c, t))
     if small_t:
         big.append(("其他", small_c, small_t))
     return sorted(big, key=lambda x: -x[2])
@@ -1613,11 +1635,20 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
         for h, x in hours
     ]
     ranked = sorted(group(day, lambda r: r[7]).items(), key=lambda kv: -agg(kv[1])[1])
-    report["miss_attribution"] = [
+    _miss_rows = [
         {"name": task, "hit": hit_null(x[3], x[1]), "miss": int(round(x[1])),
          "share": share(x[1], a[1])}
         for task, x in ((t, agg(rs)) for t, rs in ranked[:6])
     ]
+    if len(ranked) > 6:      # 尾巴也要给一行，否则 dashboard 的未命中合计对不上
+        _tail = [agg(rs) for _t, rs in ranked[6:]]
+        _tin = sum(x[1] for x in _tail)
+        _tcache = sum(x[3] for x in _tail)
+        _miss_rows.append({
+            "name": f"其他 {len(ranked) - 6} 类", "hit": hit_null(_tcache, _tin),
+            "miss": int(round(_tin)), "share": share(_tin, a[1]),
+        })
+    report["miss_attribution"] = _miss_rows
     warm = [s for s in by_session(day) if s["calls"] >= 20]
     report["cache"] = {
         "overall_hit": hit_null(a[3], a[1]), "cache_read": int(round(a[3])),
@@ -2036,11 +2067,16 @@ def render_image(rows, all_rows, args, path: str) -> str:
     if not day:
         _lo, _hi, _ = window(args)
         _sk = skill_calls(_lo, _hi)
-        _skrows = _sk.get("rows") or []
+        _skrows = list(_sk.get("rows") or [])
 
         # 技能账本独立于 state.db：模型零调用也要把它画出来，否则跨零点那张图永远只写一行「无记录」
-        H = 900 if not _skrows else 900 + 190 + 58 * len(_skrows)
-        image = Image.new("RGB", (W, H), BG)
+        # 版式也得跟上：16:9/16:10 空数据以前掉回 2200×900（既不是宽版尺寸，内容还会被拉扁）
+        _asp0 = getattr(args, "aspect", "tall")
+        _wide0 = _asp0 in ("16:9", "16:10")
+        _W0 = 2560 if _wide0 else W
+        H = (ASPECTS.get(_asp0) or 1440) if _wide0 else (
+            900 if not _skrows else 900 + 190 + 58 * len(_skrows))
+        image = Image.new("RGB", (_W0, H), BG)
         d = ImageDraw.Draw(image)
 
         def _clip(txt, fnt, max_w):
@@ -2051,51 +2087,65 @@ def render_image(rows, all_rows, args, path: str) -> str:
                 txt = txt[:-1]
             return (txt + "…") if txt else ""
 
-        d.rounded_rectangle((M, M, W-M, 900-M), 28, fill=PANEL, outline=LINE, width=2)
+        _main_h = H if _wide0 else 900
+        d.rounded_rectangle((M, M, _W0 - M, _main_h - M), 28, fill=PANEL, outline=LINE, width=2)
         d.text((M+40, M+40), "Hermes Token 用量", font=f_title, fill=INK)
         d.text((M+42, M+112), label, font=f_body, fill=MUTED)
         d.text((M+72, M+250), "窗口内没有模型调用记录", font=f_section, fill=AMBER)
         d.text((M+72, M+305), f"生成于 {now}", font=f_body, fill=MUTED)
         if _skrows:
-            cy = 900 - M + 30
-            d.rounded_rectangle((M, cy, W - M, H - M), 28, fill=PANEL, outline=LINE, width=1)
-            d.text((M + 34, cy + 24), "◆ 技能调用频次", font=f_section, fill=INK)
-            d.text((M + 35, cy + 74),
-                   _clip(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])}"
-                         f" · 体量 ≈{fmt(_sk.get('tok', 0))} tok", f_small, W - 2 * M - 76),
-                   font=f_small, fill=MUTED)
-            for i, r in enumerate(_skrows):
-                yy = cy + 120 + i * 58
-                d.text((M + 38, yy), _clip(r["name"], f_label, W - 2 * M - 38 - 300),
-                       font=f_label, fill=INK)
-                rt = (f"看 {r['view']} · 改 {r['edit']} · ≈{ktok(r.get('tok', 0))}"
-                  if r.get("chars") else f"看 {r['view']} · 改 {r['edit']} · 体量 —")
-                d.text((int(W - M - 38 - d.textlength(rt, font=f_small)), yy + 2), rt,
+            if _wide0:
+                # 宽版空数据：一张卡铺满 2560×1440，技能列表接在下半部
+                cy = M + 400
+                d.text((M + 72, cy), "◆ 技能调用频次", font=f_section, fill=INK)
+                d.text((M + 74, cy + 52),
+                       _clip(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])}"
+                             f" · 体量 ≈{fmt(_sk.get('tok', 0))} tok", f_small, _W0 - 2 * M - 160),
                        font=f_small, fill=MUTED)
+                for i, r in enumerate(_skrows):
+                    yy = cy + 104 + i * 58
+                    if yy + 34 > _main_h - M - 20:
+                        break
+                    d.text((M + 74, yy), _clip(r["name"], f_label, _W0 - 2 * M - 74 - 320),
+                           font=f_label, fill=INK)
+                    rt = (f"看 {r['view']} · 改 {r['edit']} · ≈{ktok(r.get('tok', 0))}"
+                          if r.get("chars") else f"看 {r['view']} · 改 {r['edit']} · 体量 —")
+                    d.text((int(_W0 - M - 38 - d.textlength(rt, font=f_small)), yy + 2), rt,
+                           font=f_small, fill=MUTED)
+            else:
+                cy = 900 - M + 30
+                d.rounded_rectangle((M, cy, _W0 - M, H - M), 28, fill=PANEL, outline=LINE, width=1)
+                d.text((M + 34, cy + 24), "◆ 技能调用频次", font=f_section, fill=INK)
+                d.text((M + 35, cy + 74),
+                       _clip(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])}"
+                             f" · 体量 ≈{fmt(_sk.get('tok', 0))} tok", f_small, _W0 - 2 * M - 76),
+                       font=f_small, fill=MUTED)
+                for i, r in enumerate(_skrows):
+                    yy = cy + 120 + i * 58
+                    d.text((M + 38, yy), _clip(r["name"], f_label, _W0 - 2 * M - 38 - 300),
+                           font=f_label, fill=INK)
+                    rt = (f"看 {r['view']} · 改 {r['edit']} · ≈{ktok(r.get('tok', 0))}"
+                          if r.get("chars") else f"看 {r['view']} · 改 {r['edit']} · 体量 —")
+                    d.text((int(_W0 - M - 38 - d.textlength(rt, font=f_small)), yy + 2), rt,
+                           font=f_small, fill=MUTED)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         image.save(path, "PNG", optimize=True)
         return path
 
     a, total, lifetime = agg(day), io(agg(day)), agg(all_rows)
     by_task = group(day, lambda r: r[7])
-    tasks = sorted(by_task.items(), key=lambda kv: -io(agg(kv[1])))[:5]
-    misses = sorted(by_task.items(), key=lambda kv: -agg(kv[1])[1])[:5]
-    models = sorted(group(day, lambda r: r[9]).items(), key=lambda kv: -io(agg(kv[1])))[:6]
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
+    # PNG 的「其他」= 占比 <1% 的组；先分类再合并（旧写法先 [:6] 截断，尾巴整条丢掉）
+    miss_tot = a[1] or 1
+    misses = group_with_rest(sorted(by_task.items(), key=lambda kv: -agg(kv[1])[1]),
+                             lambda rs: agg(rs)[1], miss_tot, cap=5)
+    models = group_with_rest(sorted(group(day, lambda r: r[9]).items(),
+                                    key=lambda kv: -io(agg(kv[1]))),
+                             lambda rs: io(agg(rs)), total, cap=6)
     tops = top_sessions(day, meta_all, limit=min(args.limit, 5))
     src_tot = by_source(day, meta_all)
     # PNG 里 <1% 的组并进「其他」（2026-11-19 CC）；文本与 dashboard 仍是全量
     sources = merge_under_one_pct(by_source_task(day, meta_all, top=8), io(agg(day)))
-    _mrows = [(n, rs) for n, rs in models if io(agg(rs)) / (io(agg(day)) or 1) >= 0.01]
-    _mrest = [rs for n, rs in models if io(agg(rs)) / (io(agg(day)) or 1) < 0.01]
-    if _mrest:
-        _mrows.append(("其他", [r for _rs in _mrest for r in _rs]))
-    models = _mrows
-    _miss_big = [(n, rs) for n, rs in misses if agg(rs)[1] / (a[1] or 1) >= 0.01]
-    _miss_rest = [rs for n, rs in misses if agg(rs)[1] / (a[1] or 1) < 0.01]
-    if _miss_rest:
-        _miss_big.append(("其他", [r for _rs in _miss_rest for r in _rs]))
-    misses = _miss_big
     stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
     series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
@@ -2196,7 +2246,10 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # ── 归因左、技能右，同一行（归因常只有 2-4 条，右半本来大片留白）──────
     _sk = skill_calls(lo, hi, top=6)
     _sk_rows = _sk.get("rows") or []
-    sk_h = 150 + 58 * max(1, len(_sk_rows)) + 30
+    # 尾巴也要一行「其他 N 个技能」，否则头部「加载 82 · 改动 105」和列出的 6 行对不上，
+    # 读者会以为列表就是全部（文本版一直有这行，PNG 漏了）
+    _sk_lines = len(_sk_rows) + (1 if _sk.get("rest") else 0)
+    sk_h = 150 + 58 * max(1, _sk_lines) + 30
     miss_row_h = max(miss_h, sk_h)
     _gap = 26
     _mw = int((W - 2 * M - _gap) * 0.60)
@@ -2450,6 +2503,14 @@ def render_image(rows, all_rows, args, path: str) -> str:
                   _sx + _sw - 38, yy + 2, f_small, MUTED)
             bar(_sx + 38, yy + 40, _sw - 76, 8, share(r["view"] + r["edit"], _skmax),
                 AMBER if r["view"] >= r["edit"] else BLUE)
+        if _sk.get("rest"):
+            yy = ym + 132 + len(_sk_rows) * 58
+            d.text((_sx + 38, yy), fit(f"其他 {_sk['rest']} 个技能", f_label, _sw - 38 - 260),
+                   font=f_label, fill=MUTED)
+            rtext(f"合计 {fmt(_sk.get('rest_n', 0))} 次 · ≈{ktok(_sk.get('rest_tok', 0))}",
+                  _sx + _sw - 38, yy + 2, f_small, MUTED)
+            bar(_sx + 38, yy + 40, _sw - 76, 8,
+                share(_sk.get("rest_n", 0), _skmax), TH["track"])
 
     # ── 时段分布 ───────────────────────────────────────────────────────────
     # 固定画满 24 格（2026-11-19 CC 定，推翻了「只画有记录的时段」）：空时段留一道
@@ -2664,17 +2725,14 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     a, total, lifetime = agg(day), io(agg(day)), agg(all_rows)
     by_task = group(day, lambda r: r[7])
-    tasks = sorted(by_task.items(), key=lambda kv: -io(agg(kv[1])))[:4]
-    _wmods = sorted(group(day, lambda r: r[9]).items(), key=lambda kv: -io(agg(kv[1])))[:5]
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
     tops = top_sessions(day, meta_all, limit=min(args.limit, 4))
     src_tot = by_source(day, meta_all)
     sources = merge_under_one_pct(by_source_task(day, meta_all, top=4), io(agg(day)))
-    _mbig = [(n, rs) for n, rs in _wmods if io(agg(rs)) / (io(agg(day)) or 1) >= 0.01]
-    _mrest = [rs for n, rs in _wmods if io(agg(rs)) / (io(agg(day)) or 1) < 0.01]
-    if _mrest:
-        _mbig.append(("其他", [r for _rs in _mrest for r in _rs]))
-    models = _mbig
+    # 同 tall：先按占比分类再合并，cap 只限制 ≥1% 的行数（旧写法 [:5] 会丢尾巴）
+    models = group_with_rest(sorted(group(day, lambda r: r[9]).items(),
+                                    key=lambda kv: -io(agg(kv[1]))),
+                             lambda rs: io(agg(rs)), io(agg(day)), cap=5)
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo_m, hi_m))
     series = trend_series(day, all_rows)
@@ -3059,11 +3117,19 @@ def main() -> None:
                   file=sys.stderr)
             raise SystemExit(2)
 
-    if args.date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
-        print(f"date 要用 YYYY-MM-DD（例如 2026-11-01），收到的是「{args.date}」", file=sys.stderr)
-        raise SystemExit(2)
+    if args.date:
+        # 正则挡不住「2026-13-45」这种格式对、日期不存在的输入，必须真解析一次
+        try:
+            datetime.strptime(args.date, "%Y-%m-%d")
+        except ValueError:
+            print(f"date 不是有效日期（YYYY-MM-DD，例如 2026-11-01）：{args.date}",
+                  file=sys.stderr)
+            raise SystemExit(2)
     if args.days is not None and args.days < 1:
         print("days 至少是 1", file=sys.stderr)
+        raise SystemExit(2)
+    if args.limit < 1:
+        print("limit 至少是 1", file=sys.stderr)
         raise SystemExit(2)
 
     raw = load_rows(profile=args.profile)

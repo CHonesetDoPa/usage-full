@@ -269,7 +269,13 @@ def image(window: str = Query("today"), date: Optional[str] = Query(None),
         ns = _args(kind, d, limit, prof)
         ns.aspect = aspect
         ns.theme = theme
-        rows = _rows_for(mod, prof)
+        raw_rows = _rows_for(mod, prof)
+        # 2026-11-20 修：面板以前把未摊分的行直接喂 render_image，同一窗口面板出图
+        # （整行归会话起始日）和 /usagedetails（按小时摊分）能差 38%
+        # （11-19：318.0M vs 439.5M）。这里和 CLI 一样先 prepare_rows，并把未摊分的
+        # 行交给模块——峰值上下文与旧口径对照只能用原始行。
+        rows, raw = mod.prepare_rows(raw_rows, profile=prof, mode=mod.attrib_mode(ns))
+        mod.RAW_ROWS = raw
         slug = "all" if kind == "all" else (d or (kind if kind != "today" else time.strftime("%Y-%m-%d")))
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         path = CACHE_DIR / f"usage-{slug}-{aspect.replace(':', 'x')}-{theme}-{time.strftime('%H%M%S')}.png"

@@ -99,3 +99,22 @@ def test_unknown_aspect_falls_back_to_portrait(tmp_path):
     _mod, out = _render(tmp_path, "21:9", "fallback")
     with Image.open(out) as im:
         assert im.size[0] == BASE_W
+
+
+@pytest.mark.parametrize("aspect,size", [("tall", None), ("16:9", (2560, 1440)),
+                                         ("16:10", (2560, 1600))])
+def test_empty_day_keeps_the_aspect_size(tmp_path, aspect, size):
+    """空数据日也要守版式尺寸：以前 16:9 会掉回 2200×900（尺寸不对、内容还被拉扁）。"""
+    home = tmp_path / f"empty-{aspect}"
+    home.mkdir(parents=True, exist_ok=True)
+    mod = _load(_fixture(home))
+    rows = mod.load_rows()
+    out = tmp_path / f"empty-{aspect}.png"
+    args = _args(date="2020-01-01")
+    args.aspect = aspect
+    mod.render_image(rows, rows, args, str(out))
+    with Image.open(out) as im:
+        if size is None:
+            assert im.size[0] == BASE_W and im.size[1] == 900, im.size
+        else:
+            assert im.size == size, f"{aspect} 空数据应为 {size}，实际 {im.size}"
