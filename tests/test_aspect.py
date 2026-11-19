@@ -115,6 +115,7 @@ def test_empty_day_keeps_the_aspect_size(tmp_path, aspect, size):
     mod.render_image(rows, rows, args, str(out))
     with Image.open(out) as im:
         if size is None:
-            assert im.size[0] == BASE_W and im.size[1] == 900, im.size
+            # 紧凑版：卡片按四行内容收（主卡 300 + 上下留白），不再是固定 900 高
+            assert im.size == (BASE_W, 444), im.size
         else:
             assert im.size == size, f"{aspect} 空数据应为 {size}，实际 {im.size}"

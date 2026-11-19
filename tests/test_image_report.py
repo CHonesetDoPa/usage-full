@@ -64,7 +64,8 @@ class ImageReportTests(unittest.TestCase):
             usage.render_image(fixture_rows(), fixture_rows(), args, str(out))
             with Image.open(out) as image:
                 self.assertEqual(image.format, "PNG")
-                self.assertEqual(image.size, (2200, 900))
+                # 空状态卡片按内容收（主卡 300 + 上下留白 72），不再是固定 900 高
+                self.assertEqual(image.size, (2200, 444))
 
     def test_usagedetails_defaults_to_png_image(self):
         self.assertEqual(plugin._parse_args(""), ("image", []))

@@ -88,3 +88,18 @@ def test_days_kind_is_accepted(mod):
     rep = mod.build_report("7d", None, 5, None)
     assert rep["window"]["kind"] == "7d"
     assert "最近 7 天" in rep["window"]["label"]
+
+
+def test_date_without_date_kind_fails_loud(mod):
+    """kind 不是 date 时传 date 会被忽略 —— 必须报错，不能静默给出别的窗口。
+
+    2026-11-20 审计踩过：build_report("1d", "2026-11-19") 拿到的是「最近 1 天」，
+    数字看着正常、日期却是错的。
+    """
+    with pytest.raises(SystemExit):
+        mod.build_report("1d", "2026-11-19", 5, None)
+    with pytest.raises(SystemExit):
+        mod.build_report("all", "2026-11-19", 5, None)
+    # 正规用法照常
+    rep = mod.build_report("date", "2026-11-19", 5, None)
+    assert rep["window"]["kind"] == "date"

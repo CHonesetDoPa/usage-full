@@ -1540,7 +1540,16 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
 
     以前这份聚合只活在 plugin_api._build_report 里，命令行拿不到 JSON，两边的字段也
     各改各的。现在面板直接调这里，`usage_full.py --json` 打同一份 dict。
+
+    `date_iso` 只在 `kind="date"` 时生效；其它 kind 传了 date 一律报错而不是静默忽略
+    （2026-11-20：审计时 `build_report("1d", "2026-11-19")` 拿到的是「最近 1 天」，
+    数字看着正常、日期却是错的）。
     """
+    _k = (kind or "today").strip().lower()
+    if date_iso and _k != "date":
+        raise SystemExit(
+            f"build_report: kind={kind!r} 时 date={date_iso!r} 会被忽略 —— "
+            f"要看某一天请传 kind='date'")
     ns = _report_args(kind, date_iso, limit, profile)
     raw = load_rows(profile=profile)
     rows, raw = prepare_rows(raw, profile=profile, mode=attrib_mode(ns))
@@ -2087,12 +2096,21 @@ def render_image(rows, all_rows, args, path: str) -> str:
                 txt = txt[:-1]
             return (txt + "…") if txt else ""
 
-        _main_h = H if _wide0 else 900
-        d.rounded_rectangle((M, M, _W0 - M, _main_h - M), 28, fill=PANEL, outline=LINE, width=2)
-        d.text((M+40, M+40), "Hermes Token 用量", font=f_title, fill=INK)
-        d.text((M+42, M+112), label, font=f_body, fill=MUTED)
-        d.text((M+72, M+250), "窗口内没有模型调用记录", font=f_section, fill=AMBER)
-        d.text((M+72, M+305), f"生成于 {now}", font=f_body, fill=MUTED)
+        # 紧凑（CH 2026-11-20 定）：空状态只有四行字，卡片按内容收
+        # —— 以前固定 900 高，下面留着半张卡的空洞
+        _sk_h = 0 if not _skrows else (120 + 58 * len(_skrows) + 30)
+        if _wide0:
+            _card_bot = H - M
+        else:
+            _card_bot = M + 300
+            H = _card_bot + M if not _skrows else _card_bot + 26 + _sk_h + 24
+            image = Image.new("RGB", (_W0, H), BG)      # 高度定了才建画布
+            d = ImageDraw.Draw(image)
+        d.rounded_rectangle((M, M, _W0 - M, _card_bot), 28, fill=PANEL, outline=LINE, width=2)
+        d.text((M+40, M+34), "Hermes Token 用量", font=f_title, fill=INK)
+        d.text((M+42, M+100), label, font=f_body, fill=MUTED)
+        d.text((M+72, M+168), "窗口内没有模型调用记录", font=f_section, fill=AMBER)
+        d.text((M+72, M+222), f"生成于 {now}", font=f_body, fill=MUTED)
         if _skrows:
             if _wide0:
                 # 宽版空数据：一张卡铺满 2560×1440，技能列表接在下半部
@@ -2104,7 +2122,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
                        font=f_small, fill=MUTED)
                 for i, r in enumerate(_skrows):
                     yy = cy + 104 + i * 58
-                    if yy + 34 > _main_h - M - 20:
+                    if yy + 34 > _card_bot - 20:
                         break
                     d.text((M + 74, yy), _clip(r["name"], f_label, _W0 - 2 * M - 74 - 320),
                            font=f_label, fill=INK)
@@ -2113,8 +2131,8 @@ def render_image(rows, all_rows, args, path: str) -> str:
                     d.text((int(_W0 - M - 38 - d.textlength(rt, font=f_small)), yy + 2), rt,
                            font=f_small, fill=MUTED)
             else:
-                cy = 900 - M + 30
-                d.rounded_rectangle((M, cy, _W0 - M, H - M), 28, fill=PANEL, outline=LINE, width=1)
+                cy = _card_bot + 26
+                d.rounded_rectangle((M, cy, _W0 - M, cy + _sk_h), 28, fill=PANEL, outline=LINE, width=1)
                 d.text((M + 34, cy + 24), "◆ 技能调用频次", font=f_section, fill=INK)
                 d.text((M + 35, cy + 74),
                        _clip(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])}"
