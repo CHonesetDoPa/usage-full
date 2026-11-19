@@ -322,11 +322,84 @@ def _message_thread_payload(chat_id: str, thread_id: str) -> dict:
 
 # ── handler ─────────────────────────────────────────────────────────────────
 
-def _send_image(token: str, chat_id: str, thread_id: str, path: str, as_document: bool = True) -> tuple:
+def _split_long_png(path: str, max_side: int = 2560) -> "list[str]":
+    """Telegram photo 通道长边硬顶 2560：超长的长图按「整行背景色」切开，保住原分辨率。
+
+    背景：图片以 photo 形式发送时，Telegram 保留的最大副本是长边 2560、并且会重编码成
+    JPEG。2200×4629 的竖版报表被压到 1216×2560，宽度砍掉 45%，小字就糊了。切成两张
+    2200×2368 / 2200×2269 之后长边都 ≤2560，不再缩放。
+
+    切点只落在「整行都是背景色」的卡片间隙里，不会切断卡片；找不到间隙时退回硬切。
+    返回切好的文件路径列表（不需要切时返回 [path]，原图保留不动）。
+    """
+    from PIL import Image
+
+    with Image.open(path) as im:
+        width, height = im.size
+        if height <= max_side:
+            return [path]
+        rgb = im.convert("RGB")
+
+    # 逐行判断是不是纯背景行：把图缩到 16 宽再按行取极值，比逐行 crop 快两个数量级
+    bg = rgb.getpixel((8, 8))
+    resample = getattr(getattr(Image, "Resampling", Image), "BOX")
+    probe = rgb.resize((16, height), resample)
+    raw = probe.get_flattened_data() if hasattr(probe, "get_flattened_data") else probe.getdata()
+    data = list(raw)  # type: ignore[arg-type]  # Pillow 的标注不准，运行时可迭代
+    blank = []
+    for y in range(height):
+        row = data[y * 16:(y + 1) * 16]
+        if all(abs(px[0] - bg[0]) <= 2 and abs(px[1] - bg[1]) <= 2 and abs(px[2] - bg[2]) <= 2
+               for px in row):
+            blank.append(y)
+
+    cuts = [0]
+    while height - cuts[-1] > max_side:
+        lo, hi = cuts[-1] + max_side // 2, cuts[-1] + max_side
+        cand = [y for y in blank if lo <= y <= hi]
+        cuts.append(cand[-1] if cand else hi)      # 优先切在卡片间隙，没间隙才硬切
+    cuts.append(height)
+
+    stem, ext = os.path.splitext(path)
+    parts = []
+    for i in range(len(cuts) - 1):
+        y0, y1 = cuts[i], cuts[i + 1]
+        if y1 - y0 < 8:
+            continue
+        out = f"{stem}-p{i + 1}{ext or '.png'}"
+        rgb.crop((0, y0, width, y1)).save(out, "PNG", optimize=True)
+        parts.append(out)
+    return parts or [path]
+
+
+def _send_photo_split(token: str, chat_id: str, thread_id: str, path: str,
+                      max_side: int = 2560) -> tuple:
+    """按 Telegram 的 2560 长边上限切图，逐条 sendPhoto 发出去（不是文件）。
+
+    切图失败就回落单张（宁可糊也不能不发）；任何一张上传失败立刻报错，
+    由调用方走 sendDocument / 纯文本兜底。
+    """
+    try:
+        parts = _split_long_png(path, max_side)
+    except Exception as exc:                     # 切图只是锦上添花，不许连坐投递
+        logger.warning("usagedetails: 切图失败，回落单张：%s", exc)
+        parts = [path]
+    total = len(parts)
+    for i, part in enumerate(parts):
+        caption = "" if total == 1 else (f"{i + 1}/{total}" + ("（续）" if i else ""))
+        ok, detail = _send_image(token, chat_id, thread_id, part, as_document=False,
+                                 caption=caption)
+        if not ok:
+            return False, f"第 {i + 1}/{total} 张失败：{detail}"
+    return True, ""
+
+
+def _send_image(token: str, chat_id: str, thread_id: str, path: str,
+                as_document: bool = True, caption: str = "") -> tuple:
     """Upload one PNG through Telegram; return (ok, detail).
 
     ``as_document=True`` 走 sendDocument（Telegram 不再二次压缩，能看到 2200px 原图细节，
-    但聊天里只有文件条目、没有内嵌预览）；``False`` 走 sendPhoto（有预览，会被压到 1280 宽）。
+    但聊天里只有文件条目、没有内嵌预览）；``False`` 走 sendPhoto（有预览，长边上限 2560）。
     2026-11-11 CH 定：**默认 photo**，document 留作 photo 失败时的兜底通道。
     """
     import mimetypes
@@ -337,6 +410,8 @@ def _send_image(token: str, chat_id: str, thread_id: str, path: str, as_document
     with open(path, "rb") as f:
         image_bytes = f.read()
     payload = _message_thread_payload(chat_id, thread_id)
+    if caption:
+        payload["caption"] = caption          # 纯文本 caption：不带 parse_mode，免得被当 Markdown
     chunks = []
     for key, value in payload.items():
         chunks.extend([f"--{boundary}\r\n".encode(),
@@ -422,8 +497,9 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
             if not token:
                 logger.warning("usagedetails: TELEGRAM_BOT_TOKEN 缺失，回落纯文本")
                 return plain_report()
-            # 默认发内嵌预览（sendPhoto）；失败再退回原始文件（sendDocument，不压缩）
-            ok, detail = _send_image(token, chat_id, thread_id, generated, as_document=False)
+            # 默认发内嵌预览（sendPhoto）；长边超 2560 的竖版长图先切两张（Telegram 上限），
+            # 失败再退回原始文件（sendDocument，不压缩）
+            ok, detail = _send_photo_split(token, chat_id, thread_id, generated)
             if not ok:
                 logger.warning("usagedetails: sendPhoto 失败，回落 sendDocument：%s", detail)
                 ok, detail = _send_image(token, chat_id, thread_id, generated, as_document=True)
