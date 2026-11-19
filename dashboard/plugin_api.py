@@ -11,6 +11,7 @@ Read-only: the script opens the state.db files with ``mode=ro``.
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import threading
 import time
@@ -22,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _HOME = Path(os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes"))
 _PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -113,9 +115,19 @@ def _args(kind: str, date: Optional[str], limit: int, profile: Optional[str]) ->
 
 
 def _known_profiles(mod: Any) -> list[str]:
+    """→ 已知 profile 标签；读不出来返回空表，但要留痕。
+
+    以前写成 ``except (SystemExit, Exception)``：两种失败混在一个 tuple 里静默
+    吞掉（SystemExit 继承 BaseException，写法只为了顺带捕获它），结果是
+    ``_check_profile`` 抛「未找到 profile，可用: (空)」的 404 —— 看着像用户传错
+    参数，其实是自己没读出来（2026-11-20）。
+    """
     try:
         return [lbl for lbl, _ in mod.discover_dbs()]
-    except (SystemExit, Exception):
+    except SystemExit:                  # discover_dbs 对坏 profile 会 SystemExit(2)
+        return []
+    except Exception:
+        logger.warning("usage-details: 读 profile 列表失败", exc_info=True)
         return []
 
 
@@ -158,6 +170,7 @@ def _skills_block(mod: Any, lo: float, hi: float) -> dict[str, Any]:
             "rest_tok": sk.get("rest_tok", 0),
         }
     except Exception:
+        logger.warning("usage-details: 技能统计读取失败（按 0 处理）", exc_info=True)
         return {"ok": False, "skills": 0, "views": 0, "edits": 0, "tok": 0,
                 "rows": [], "rest": 0, "rest_n": 0, "rest_tok": 0}
 
@@ -194,6 +207,7 @@ def _prune_cache(directory: Path, keep: int = 40, max_age_days: int = 14) -> int
             path.unlink()
             removed += 1
         except OSError:
+            logger.debug("usage-details: 清理缓存文件失败 %s", path, exc_info=True)
             continue
     return removed
 
@@ -222,7 +236,7 @@ def _read_choices() -> dict:
         try:
             val = (STATE_DIR / f"usage_{key}.txt").read_text(encoding="utf-8").strip()
         except OSError:
-            val = ""
+            val = ""          # 没记录过就是默认值，属正常路径
         if val:
             out[key] = val
     return out
@@ -238,7 +252,7 @@ def _remember_choices(theme: str, aspect: str) -> None:
         (STATE_DIR / "usage_theme.txt").write_text(theme, encoding="utf-8")
         (STATE_DIR / "usage_aspect.txt").write_text(aspect, encoding="utf-8")
     except OSError:
-        pass
+        logger.debug("usage-details: 记住出图设置失败（仅影响下次默认值）", exc_info=True)
 
 
 # ---------------------------------------------------------------- routes

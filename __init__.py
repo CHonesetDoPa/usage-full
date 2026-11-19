@@ -549,6 +549,8 @@ async def _pre_gateway_dispatch(event=None, gateway=None, **kwargs):
             if not gateway._is_user_authorized_for_source(source):
                 return None
         except Exception:
+            # 鉴权探针失败 = 不接管，让常规流程兜住；留痕好排查「命令没反应」
+            logger.debug("usagedetails: 鉴权探针失败，放行常规流程", exc_info=True)
             return None
 
         platform = getattr(getattr(source, "platform", None), "value", "") or "telegram"
@@ -576,6 +578,7 @@ async def _pre_gateway_dispatch(event=None, gateway=None, **kwargs):
         try:
             busy = bool(gateway._is_session_running(gateway._session_key_for_source(source)))
         except Exception:
+            logger.debug("usagedetails: 忙碌态探测失败，按空闲处理", exc_info=True)
             busy = False
 
         # 实时块只能在这里取（空闲态分发不给 handler event/gateway）。读 transcript 可能阻塞，
@@ -583,6 +586,7 @@ async def _pre_gateway_dispatch(event=None, gateway=None, **kwargs):
         try:
             live_block = await asyncio.to_thread(_live_block, gateway, source)
         except Exception:
+            logger.debug("usagedetails: 实时块线程池调用失败", exc_info=True)
             live_block = ""
 
         # 同步 handler 不能占用事件循环（网关 liveness watchdog），丢线程池执行。
