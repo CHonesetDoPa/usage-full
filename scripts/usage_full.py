@@ -708,6 +708,7 @@ def merge_under_one_pct(items, total, min_share: float = 0.01) -> list[tuple]:
 def merge_small_tools(ts, tot: int, min_share: float = 0.01) -> list[tuple]:
     """PNG 专用：体量占比 <1% 的工具并入「其他 N 种」（文本/dashboard 保留全量）。"""
     keep, rc, rch, nrest = [], 0, 0, 0
+    keep_names = ""
     for name, cnt, chars in ts:
         # 上一级 tool_rows 自己的「其他 N 种」也算尾巴：既不进排序，也不再单列
         if chars / (tot or 1) >= min_share and not str(name).startswith("其他"):
@@ -716,9 +717,12 @@ def merge_small_tools(ts, tot: int, min_share: float = 0.01) -> list[tuple]:
             rc += cnt
             rch += chars
             nrest += 1
+            keep_names = str(name)
     keep = sorted(keep, key=lambda x: -x[2])
     if rch:
-        keep.append((f"其他 {nrest} 种", rc, rch))   # 「其他」恒排最后
+        # 只合并进来 1 个工具时直接用真名，别出现「其他 1 种」这种占位桶
+        tail = keep_names if nrest == 1 else f"其他 {nrest} 种"
+        keep.append((tail, rc, rch))   # 「其他」恒排最后
     return keep
 
 
