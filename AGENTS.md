@@ -61,27 +61,53 @@ cp -r local.example local && $EDITOR local/config.json
 ## 验证（不需要机器人在线）
 
 ```bash
-pip install pytest pillow
+pip install pytest pillow ruff
+ruff check .                              # 期望：All checks passed
 python -m pytest tests -q                 # 期望：全绿（conftest 会把缺依赖的用例整文件跳过）
 python tests/test_dashboard_api.py        # 面板后端与命令同源、聚合对账
 python scripts/usage_full.py --days 1     # 直接出纯文本，最快确认数据源通
 python scripts/usage_full.py --days 1 --json | python -m json.tool   # 结构化出口（与面板同源）
 ```
 
+`test_busy_path.py` 需要 `ruamel`，缺依赖时由 `conftest.collect_ignore` 整文件跳过，
+不是失败。
+
 ## 目录速览
 
 ```
-__init__.py            命令注册 / 分发接管 / 图片投递
-scripts/usage_full.py  报表后端（唯一数据源：报表、面板、PNG 都读它）
+__init__.py            命令注册 / 分发接管 / 图片投递（切图、sendPhoto、回落链）
+scripts/uf_data.py     数据层：读库、摊分口径、全部聚合统计、报表内容常量
+scripts/uf_text.py     纯文本渲染（CLI / TUI 那一份）
+scripts/uf_png.py      PNG 两版（tall 竖版 / 16:9·16:10 宽版）+ 主题与字体
+scripts/usage_full.py  薄壳：argparse + main()，把三块的公开名字原样导出
 dashboard/             面板后端 plugin_api.py + 前端 dist/
-build_report()         scripts/usage_full.py 里的结构化报表：面板 / 文本 / --json 共用
+build_report()         结构化报表（在 uf_data.py）：面板 / 文本 / --json 共用
 tool_notes.py          技能调用小账本（post_tool_call 钩子）
 tests/                 全部离线用例（见 tests/README.md）
 install.sh             本文件描述的安装器
 ```
 
+## 改哪一块
+
+| 想改什么 | 去哪 |
+| --- | --- |
+| 数字口径（什么算 token、怎么归日、怎么摊分） | `uf_data.py`，只改一处，三个出口同时生效 |
+| 纯文本排版（分区线、缩进、抬头） | `uf_text.py` |
+| PNG 版式、配色、字号、卡片 | `uf_png.py` |
+| 命令参数、CLI 入口 | `usage_full.py` 的 `main()` |
+| 命令行为、图片投递、切图 | `__init__.py` |
+| 面板路由、缓存、字段 | `dashboard/plugin_api.py` |
+
+三条边界：
+
+- **别在渲染层算数**。渲染函数只能消费 `uf_data` 的聚合结果，否则面板和命令会各算各的。
+- **别把代码塞回薄壳**。`usage_full.py` 只做参数解析和分发，长回去又会变成 3000 行单文件。
+- **`from uf_data import x` 会留一份引用副本**：改完行为要测，打补丁得打 `mod.uf_data.x`（`uf_text`/`uf_png` 里那份也要一起打）。
+
+
 ## 禁止事项
 
-- 不要把 `$HERMES_HOME/scripts/usage_full.py` 当成正本改动 —— 正本是仓库里的 `scripts/usage_full.py`（运行时优先用它，旧位置只作回落）。
+- 不要把 `$HERMES_HOME/scripts/` 下的副本当成正本改动 —— 正本是仓库里的 `scripts/` 那四个文件（运行时优先用仓库正本，副本只作旧装法回落）。真要同步就四个一起拷：`usage_full.py` + `uf_data.py` + `uf_text.py` + `uf_png.py`，只拷薄壳会让副本 import 不到子模块。
 - 不要提交 `local/`、`__pycache__`、`cache/`、`*.png`（除 `docs/*.png`）。
 - 不要在仓库里写死个人路径；需要环境相关值时读环境变量。
+- 不要把 `【…】` 这类契约标题字面量改掉 —— `tests/test_dimensions.py` 按字符串断言。

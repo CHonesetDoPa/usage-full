@@ -42,7 +42,9 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 
 重启网关（或让插件热重载生效）后，私聊机器人发 `/usagedetails` 即可。
 
-> **给 agent 的版本**：[AGENTS.md](AGENTS.md) —— 同样的流程写成给自动化代理看的清单（含 JSON 输出格式、验证步骤、禁止事项）。
+> **给 agent 的版本**：[AGENTS.md](AGENTS.md) —— 同样的流程写成给自动化代理看的清单（含 JSON 输出格式、验证步骤、目录速览、禁止事项）。
+>
+> **技能形态**：[SKILL.md](SKILL.md) —— 装 / 跑 / 改 / 验压成一页，agent 可以直接当 skill 加载。
 
 依赖：
 
@@ -197,6 +199,29 @@ brew install --cask font-noto-sans-sc  # macOS
 面板后端不再自己算账：`plugin_api._build_report` 直接调 `scripts/usage_full.py` 的
 `build_report()`，所以面板、文本、`--json` 三处是同一份 dict（以前是两份平行实现，改一处就漂）。
 
+## 代码结构
+
+四个文件，按「算 / 画 / 传」切开：
+
+| 文件 | 职责 |
+| --- | --- |
+| `scripts/uf_data.py` | 数据层：读库、摊分口径、全部聚合统计、报表内容常量 |
+| `scripts/uf_text.py` | 纯文本渲染（CLI / TUI 那一份） |
+| `scripts/uf_png.py` | PNG 两版（tall 竖版 / 16:9·16:10 宽版）+ 主题与字体 |
+| `scripts/usage_full.py` | 薄壳：`argparse` + `main()`，把三块的公开名字原样导出 |
+
+`uf_data.build_report()` 是唯一聚合实现，文本 / PNG / 面板 / `--json` 全消费它 ——
+改口径只改一处，四边同时生效。渲染层只消费聚合结果，不算数；否则面板和命令会各算各的。
+
+| 想改什么 | 去哪 |
+| --- | --- |
+| 数字口径、归日、摊分 | `uf_data.py` |
+| 纯文本排版 | `uf_text.py` |
+| PNG 版式 / 配色 / 字号 | `uf_png.py` |
+| 命令参数、CLI 入口 | `usage_full.py` |
+| 命令行为、图片投递、切图 | `__init__.py` |
+| 面板路由、缓存 | `dashboard/plugin_api.py` |
+
 ## 兼容性与限制
 
 - 需要 Hermes 的 `pre_gateway_dispatch` 钩子和 `hermes_cli.commands.COMMAND_REGISTRY`。这两处都是**私有接口**，Hermes 大版本升级后请先跑测试。
@@ -207,7 +232,8 @@ brew install --cask font-noto-sans-sc  # macOS
 ## 测试
 
 ```bash
-pip install pytest pillow
+pip install pytest pillow ruff
+ruff check .                    # 期望 All checks passed
 python -m pytest tests -q
 ```
 
