@@ -688,6 +688,40 @@ def by_source_task(rows, meta=None, top: int = 8) -> list[tuple]:
     return out
 
 
+def merge_under_one_pct(items, total, min_share: float = 0.01) -> list[tuple]:
+    """PNG 专用：占比 <1% 的组并入「其他」（文本与 dashboard 保留全量）。
+
+    items: [(label, calls, tokens)]；返回按 tokens 降序、「其他」恒排最后。
+    """
+    big, small_c, small_t = [], 0, 0
+    for lbl, c, t in items:
+        if t / (total or 1) >= min_share:
+            big.append((lbl, c, t))
+        else:
+            small_c += c
+            small_t += t
+    if small_t:
+        big.append(("其他", small_c, small_t))
+    return sorted(big, key=lambda x: -x[2])
+
+
+def merge_small_tools(ts, tot: int, min_share: float = 0.01) -> list[tuple]:
+    """PNG 专用：体量占比 <1% 的工具并入「其他 N 种」（文本/dashboard 保留全量）。"""
+    keep, rc, rch, nrest = [], 0, 0, 0
+    for name, cnt, chars in ts:
+        # 上一级 tool_rows 自己的「其他 N 种」也算尾巴：既不进排序，也不再单列
+        if chars / (tot or 1) >= min_share and not str(name).startswith("其他"):
+            keep.append((name, cnt, chars))
+        else:
+            rc += cnt
+            rch += chars
+            nrest += 1
+    keep = sorted(keep, key=lambda x: -x[2])
+    if rch:
+        keep.append((f"其他 {nrest} 种", rc, rch))   # 「其他」恒排最后
+    return keep
+
+
 def sqrt_share(v, mx) -> float:
     """条长映射：√ 刻度。长尾维度线性条会被主项压成看不见，√ 让次项显形；数值仍标真实值。"""
     try:
@@ -2016,7 +2050,18 @@ def render_image(rows, all_rows, args, path: str) -> str:
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
     tops = top_sessions(day, meta_all, limit=min(args.limit, 5))
     src_tot = by_source(day, meta_all)
-    sources = by_source_task(day, meta_all, top=8)
+    # PNG 里 <1% 的组并进「其他」（2026-11-19 CC）；文本与 dashboard 仍是全量
+    sources = merge_under_one_pct(by_source_task(day, meta_all, top=8), io(agg(day)))
+    _mrows = [(n, rs) for n, rs in models if io(agg(rs)) / (io(agg(day)) or 1) >= 0.01]
+    _mrest = [rs for n, rs in models if io(agg(rs)) / (io(agg(day)) or 1) < 0.01]
+    if _mrest:
+        _mrows.append(("其他", [r for _rs in _mrest for r in _rs]))
+    models = _mrows
+    _miss_big = [(n, rs) for n, rs in misses if agg(rs)[1] / (a[1] or 1) >= 0.01]
+    _miss_rest = [rs for n, rs in misses if agg(rs)[1] / (a[1] or 1) < 0.01]
+    if _miss_rest:
+        _miss_big.append(("其他", [r for _rs in _miss_rest for r in _rs]))
+    misses = _miss_big
     stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
     series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
@@ -2028,7 +2073,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     _nprof = sum(1 for _lbl, (ts, _r) in split.items() if ts) or 1
     # 只有一派在说话时多摊几条（4 条 + 其他合并，正好和左卡 Top 5 同节奏）；多 profile 才平均分前 3
     _per_tool = 3 if _nprof > 1 else 4
-    split_rows = tool_rows(split, _per_tool)
+    split_rows = [(lbl, tot, merge_small_tools(ts, tot)) for lbl, tot, ts in tool_rows(split, _per_tool)]
     # 昨日与近 6 日基线：KPI 环比和顶部结论句都要用（口径 = io()，与头部总数同源）
     _today_iso = g8date(day[0][0]).isoformat()
     _yest = day_bucket(all_rows, (g8date(day[0][0]) - timedelta(days=1)).isoformat())
@@ -2101,7 +2146,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
     lower_h = max(126 + 75 * len(tops) + 22, tool_h)
     y4 = y3 + lower_h + 26
-    model_h = 248 + 62 * len(models)
+    model_h = 196 + 75 * max(1, (len(models) + 1) // 2)
     ym = y4 + model_h + 26
     miss_h = 156 + 78 * len(misses) + 34
     # ── 归因左、技能右，同一行（归因常只有 2-4 条，右半本来大片留白）──────
@@ -2255,9 +2300,9 @@ def render_image(rows, all_rows, args, path: str) -> str:
         m = load_session_meta(profile=getattr(args, "profile", None)).get((prof, r[8]))
         _src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
         _key = f"{_src}·{r[7] or 'main'}"
-        a = _hits.setdefault(_key, [0, 0])
-        a[0] += r[4] or 0
-        a[1] += r[2] or 0
+        _ha = _hits.setdefault(_key, [0, 0])
+        _ha[0] += r[4] or 0
+        _ha[1] += r[2] or 0
     for i, (src_name, calls, tk) in enumerate(sources):
         col, row = i // ((len(sources) + 1) // 2), i % ((len(sources) + 1) // 2)
         x = M + col * (_half + 26)
@@ -2321,33 +2366,25 @@ def render_image(rows, all_rows, args, path: str) -> str:
             yy += 75
 
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
-    card(M, y4, W - 2 * M, model_h, "模型 / 通道", "tokens · 占比 · 调用 · 缓存命中 · 思考占输出")
-    # 列位置按卡片宽度铺开（以前是写死偏移：c_call+130 和 c_hit 撞在同一个 x，
-    # 最右的「思考」只到 M+1780，右边白掉近 280px —— 看着像少了一块）
-    # 列位：名字 → 长条 → 5 个数字等距铺到右边界。以前数字从 M+900 才开始，
-    # 名字和第一个数字之间空着 800 多 px，看着像中间少了一块
-    _c_bar_x, _c_bar_w = M + 528, 520   # 轨道收在 M+1048；tokens 最宽的 10 位数左缘约 M+1098，留 50px 呼吸
-    _c_tok, _c_pct, _c_call, _c_hit, _c_rs = M + 1288, M + 1470, M + 1652, M + 1834, W - M - 38
-    # 行内所有数字共用同一条基线（anchor="rs"）：大号 tokens 与小号百分比以前是
-    # 「顶部对齐 + 手调 +6」，缩放后每行都像小字浮在数字上面
-    _base_off = 26
-    for _lbl, _xr in (("tokens", _c_tok), ("占比", _c_pct), ("调用", _c_call),
-                      ("命中", _c_hit), ("思考", _c_rs)):
-        # 「次」不再跟数字：右缘统一到列边界
-        d.text((_xr, y4 + 104), _lbl, font=f_small, fill=DIM, anchor="rs")
+    # 模型 / 通道：双栏（<1% 已并入其他，一般 2-3 项），行结构与来源卡一致，
+    # 不再通栏一行一项 —— 6 行摊满 2056px 宽的行「看着大得多」（2026-11-19 CC）
+    card(M, y4, W - 2 * M, model_h, "模型 / 通道",
+         "tokens · 占比 · 调用 · 命中 · 思考占输出 · <1% 并入其他")
+    _half_m = (W - 2 * M - 26) // 2
+    _rows_m = max(1, (len(models) + 1) // 2)
     for i, (name, rs) in enumerate(models):
-        aa, yy = agg(rs), int(y4 + 152 + i * 62)
-        _by = yy + _base_off
-        d.text((M + 38, _by), fit(name, f_label, _c_bar_x - M - 90), font=f_label, fill=INK,
-               anchor="ls")
-        d.text((_c_tok, _by), fmt(io(aa)), font=f_value, fill=INK, anchor="rs")
-        d.text((_c_pct, _by), f"{share(io(aa), total):.1f}%", font=f_small, fill=MUTED, anchor="rs")
-        bar(_c_bar_x, yy + 12, _c_bar_w, 12, share(io(aa), total), BLUE)
-        d.text((_c_call, _by), fmt(aa[0]), font=f_small, fill=MUTED, anchor="rs")
-        _h = share(aa[3], aa[1] + aa[3])
-        d.text((_c_hit, _by), f"{_h:.0f}%", font=f_small,
-               fill=GREEN if _h >= 50 else (AMBER if _h > 0 else DIM), anchor="rs")
-        d.text((_c_rs, _by), f"{share(aa[5], aa[2]):.0f}%", font=f_small, fill=BLUE, anchor="rs")
+        aa = agg(rs)
+        col, row = i // _rows_m, i % _rows_m
+        x = M + col * (_half_m + 26)
+        _w = _half_m - 76
+        yy = y4 + 114 + row * 75
+        d.text((x + 38, yy), fit(str(name), f_label, _w - 320), font=f_label, fill=INK)
+        rtext(fmt(io(aa)), x + _half_m - 38, yy, f_label, AMBER)
+        d.text((x + 38, yy + 34),
+               fit(f"占 {share(io(aa), total):.1f}% · {fmt(aa[0])} 次 · "
+                   f"命中 {share(aa[3], aa[1] + aa[3]):.0f}% · 思考 {share(aa[5], aa[2]):.0f}%",
+                   f_small, _w - 300), font=f_small, fill=DIM)
+        bar(x + 38, yy + 64, _w, 7, share(io(aa), total), BLUE)
 
     # ── 缓存未命中归因（左半）────────────────────────────────────────────
     card(M, ym, _mw, miss_row_h, "缓存未命中归因",
@@ -2599,11 +2636,16 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     a, total, lifetime = agg(day), io(agg(day)), agg(all_rows)
     by_task = group(day, lambda r: r[7])
     tasks = sorted(by_task.items(), key=lambda kv: -io(agg(kv[1])))[:4]
-    models = sorted(group(day, lambda r: r[9]).items(), key=lambda kv: -io(agg(kv[1])))[:5]
+    _wmods = sorted(group(day, lambda r: r[9]).items(), key=lambda kv: -io(agg(kv[1])))[:5]
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
     tops = top_sessions(day, meta_all, limit=min(args.limit, 4))
     src_tot = by_source(day, meta_all)
-    sources = by_source_task(day, meta_all, top=4)
+    sources = merge_under_one_pct(by_source_task(day, meta_all, top=4), io(agg(day)))
+    _mbig = [(n, rs) for n, rs in _wmods if io(agg(rs)) / (io(agg(day)) or 1) >= 0.01]
+    _mrest = [rs for n, rs in _wmods if io(agg(rs)) / (io(agg(day)) or 1) < 0.01]
+    if _mrest:
+        _mbig.append(("其他", [r for _rs in _mrest for r in _rs]))
+    models = _mbig
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo_m, hi_m))
     series = trend_series(day, all_rows)
@@ -2632,7 +2674,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     # 宽版只有一行结论（insight_line，不折行），追加句子会撑超宽度 → 这里不加。
     # 宽版空间紧：单 profile 6 条 + 其他合并；多 profile 平分前 2
     _per_tool = 2 if _nprof > 1 else 6
-    split_rows = tool_rows(split, _per_tool)
+    split_rows = [(lbl, tot, merge_small_tools(ts, tot)) for lbl, tot, ts in tool_rows(split, _per_tool)]
     _tool_all_w = sum(c for _l, c, _ts in split_rows) or 1
 
     image = Image.new("RGB", (W, H), BG)

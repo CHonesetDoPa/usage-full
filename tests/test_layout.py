@@ -48,12 +48,13 @@ def test_no_text_leaves_the_safe_area(tmp_path, recorder):
 
 
 def test_model_card_thinking_column_stays_inside(tmp_path, recorder):
-    """曾经出错的那一列：最右侧『思考』（现在列头写字、行内只留百分比）。"""
+    """模型卡行内的「思考 x%」必须留在卡内 —— 曾经出过错的那一列。"""
     mod = _load(_fixture(tmp_path))
     rows = mod.load_rows()
     mod.render_image(rows, rows, _args(), str(Path(tmp_path) / "m.png"))
-    think = [(round(x0), round(x1), t) for x0, x1, t in recorder if t == "思考"]
-    assert think, "模型卡没有思考列头"
+    think = [(round(x0), round(x1), t) for x0, x1, t in recorder
+             if "· 思考 " in t]
+    assert think, "模型卡没有思考占比"
     for x0, x1, t in think:
         assert x1 <= W - M + 1, (x0, x1, t)
 
