@@ -2145,12 +2145,12 @@ def render_image(rows, all_rows, args, path: str) -> str:
     yt = yk + kpi_h + 26
     y2 = yt + trend_h + 26
     # 双栏后卡高按每栏行数算（左栏行多一行），页面随之收紧
-    row2_h = max(260, 196 + 75 * max(1, (len(sources) + 1) // 2))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
+    row2_h = max(260, 196 + 75 * max(1, len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
     y3 = y2 + row2_h + 26
     tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
     lower_h = max(126 + 75 * len(tops) + 22, tool_h)
     y4 = y3 + lower_h + 26
-    model_h = 196 + 75 * max(1, (len(models) + 1) // 2)
+    model_h = 196 + 75 * max(1, len(models))
     ym = y4 + model_h + 26
     miss_h = 156 + 78 * len(misses) + 34
     # ── 归因左、技能右，同一行（归因常只有 2-4 条，右半本来大片留白）──────
@@ -2296,30 +2296,27 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # 行内补命中率，卡高减半、后续卡整体上移，页面不再空旷。
     card(M, y2, W - 2 * M, row2_h, "按来源 × 类别", "谁在点火 · 占全天")
     smax = max((tk for _s, _c, tk in sources), default=0) or 1
-    _half = (W - 2 * M - 26) // 2
+    _srcw = W - 2 * M - 76
+    _hmeta = load_session_meta(profile=getattr(args, "profile", None))
     _hits = {}
     for r in day:
         prof = r[11] if len(r) > 11 else "default"
-        m = load_session_meta(profile=getattr(args, "profile", None)).get((prof, r[8]))
-        _src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
-        _key = f"{_src}·{r[7] or 'main'}"
+        m = _hmeta.get((prof, r[8]))
+        src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
+        _key = f"{src}·{r[7] or 'main'}"
         _ha = _hits.setdefault(_key, [0, 0])
         _ha[0] += r[4] or 0
         _ha[1] += r[2] or 0
     for i, (src_name, calls, tk) in enumerate(sources):
-        col, row = i // ((len(sources) + 1) // 2), i % ((len(sources) + 1) // 2)
-        x = M + col * (_half + 26)
-        _w = _half - 76
-        yy = y2 + 114 + row * 75
-        d.text((x + 38, yy), fit(str(src_name), f_label, _w - 300), font=f_label, fill=INK)
-        rtext(fmt(tk), x + _half - 38, yy, f_label, AMBER)
-        _hk = str(src_name)
-        _hc = _hits.get(_hk)
+        yy = y2 + 114 + i * 75
+        d.text((M + 38, yy), fit(str(src_name), f_label, _srcw - 460), font=f_label, fill=INK)
+        rtext(fmt(tk), M + _srcw + 0, yy, f_label, AMBER)
+        _hc = _hits.get(str(src_name))
         _hit_txt = f"命中 {share(_hc[0], _hc[0] + _hc[1]):.0f}%" if _hc and (_hc[0] + _hc[1]) else "命中 —"
-        d.text((x + 38, yy + 34),
-               fit(f"占 {pct(tk, total)} · {fmt(calls)} 次 · {_hit_txt}", f_small, _w - 320),
+        d.text((M + 38, yy + 34),
+               fit(f"占 {pct(tk, total)} · {fmt(calls)} 次 · {_hit_txt}", f_small, _srcw - 300),
                font=f_small, fill=DIM)
-        bar(x + 38, yy + 64, _w, 7, sqrt_share(tk, smax), BLUE)
+        bar(M + 38, yy + 64, _srcw, 7, sqrt_share(tk, smax), BLUE)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
     card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "占全天")
@@ -2371,21 +2368,17 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # 模型 / 通道：双栏（<1% 已并入其他，一般 2-3 项），行结构与来源卡一致，
     # 不再通栏一行一项 —— 6 行摊满 2056px 宽的行「看着大得多」（2026-11-19 CC）
     card(M, y4, W - 2 * M, model_h, "模型 / 通道", "tokens · 占比 · 调用 · 命中 · 思考")
-    _half_m = (W - 2 * M - 26) // 2
-    _rows_m = max(1, (len(models) + 1) // 2)
+    _mw2 = W - 2 * M - 76
     for i, (name, rs) in enumerate(models):
         aa = agg(rs)
-        col, row = i // _rows_m, i % _rows_m
-        x = M + col * (_half_m + 26)
-        _w = _half_m - 76
-        yy = y4 + 114 + row * 75
-        d.text((x + 38, yy), fit(str(name), f_label, _w - 320), font=f_label, fill=INK)
-        rtext(fmt(io(aa)), x + _half_m - 38, yy, f_label, AMBER)
-        d.text((x + 38, yy + 34),
+        yy = y4 + 114 + i * 75
+        d.text((M + 38, yy), fit(str(name), f_label, _mw2 - 460), font=f_label, fill=INK)
+        rtext(fmt(io(aa)), M + _mw2, yy, f_label, AMBER)
+        d.text((M + 38, yy + 34),
                fit(f"占 {share(io(aa), total):.1f}% · {fmt(aa[0])} 次 · "
                    f"命中 {share(aa[3], aa[1] + aa[3]):.0f}% · 思考 {share(aa[5], aa[2]):.0f}%",
-                   f_small, _w - 300), font=f_small, fill=DIM)
-        bar(x + 38, yy + 64, _w, 7, share(io(aa), total), BLUE)
+                   f_small, _mw2 - 300), font=f_small, fill=DIM)
+        bar(M + 38, yy + 64, _mw2, 7, share(io(aa), total), BLUE)
 
     # ── 缓存未命中归因（左半）────────────────────────────────────────────
     card(M, ym, _mw, miss_row_h, "缓存未命中归因",
