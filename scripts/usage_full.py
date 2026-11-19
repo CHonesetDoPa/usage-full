@@ -42,9 +42,6 @@ if _HERE not in sys.path:
 
 # 三个子模块的公开名字原样回到本模块：外部（dashboard/plugin_api.py 用
 # spec_from_file_location 加载本文件、tests 直接读属性）不必改任何引用。
-import uf_data                 # 测试按子模块打补丁：mod.uf_data.xxx = ...
-import uf_png
-import uf_text
 from uf_data import *          # noqa: F401,F403
 from uf_text import *          # noqa: F401,F403
 from uf_png import *           # noqa: F401,F403

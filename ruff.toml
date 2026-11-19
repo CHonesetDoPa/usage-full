@@ -17,3 +17,5 @@ ignore = [
 [lint.per-file-ignores]
 # 测试里 assert 是主要工作方式；E402 是因为要先改 sys.path 再 import 被测模块
 "tests/*" = ["B011", "E402"]
+# 门面模块：先 sys.path 再 import，且刻意用 star import 把子模块名字透出去
+"scripts/usage_full.py" = ["E402", "F403", "F405"]
