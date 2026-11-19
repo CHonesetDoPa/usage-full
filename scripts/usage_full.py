@@ -2271,14 +2271,16 @@ def render_image(rows, all_rows, args, path: str) -> str:
     colw = (W - 2 * M - GAP) // 2
     x1, x2 = M, M + colw + GAP
     y0 = 56
-    yk = y0 + 120 + _ins_h + 44
+    # 结论条到 KPI 也用 GAP：原来写死 44，比下面几排卡的 26 大一截，
+    # 竖版的纵向节奏同样是花掉的（2026-11-20 报的「块间距不统一」）
+    yk = y0 + 120 + _ins_h + GAP
     kpi_h = 232
     trend_h = 360
-    yt = yk + kpi_h + 26
-    y2 = yt + trend_h + 26
+    yt = yk + kpi_h + GAP
+    y2 = yt + trend_h + GAP
     # 双栏后卡高按每栏行数算（左栏行多一行），页面随之收紧
     row2_h = max(260, 196 + 75 * max(1, len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
-    y3 = y2 + row2_h + 26
+    y3 = y2 + row2_h + GAP
     # 工具卡高度必须和绘制同源。2026-11-20 修：11-18 给工具卡补进度条时把
     # profile 段头步进从 56 改成 82（多画了副行 + 条子），卡高公式没跟着改，
     # 于是两个 profile 时最后一行连同条子甩到卡外 28px（日报第一次暴露）。
