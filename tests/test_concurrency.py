@@ -30,21 +30,21 @@ def test_render_entrypoints_accept_raw_rows(mod):
 
 def test_build_report_does_not_need_global(mod):
     """build_report 自己读库，不该依赖外部预先设置 RAW_ROWS。"""
-    mod.RAW_ROWS = None
+    mod.uf_data.RAW_ROWS = None
     rep = mod.build_report("date", "2026-01-01")
     assert "totals" in rep
 
 
 def test_load_rows_writes_to_caller_sink(mod, monkeypatch):
     """传了 errors 列表就只写它，全局 PROFILE_ERRORS 保持干净。"""
-    monkeypatch.setattr(mod, "discover_dbs",
+    monkeypatch.setattr(mod.uf_data, "discover_dbs",
                         lambda home=None, profile=None: [("ghost", "/nonexistent/state.db")])
-    mod.PROFILE_ERRORS = []
+    mod.uf_data.PROFILE_ERRORS = []
     sink: list[str] = []
     rows = mod.load_rows(errors=sink)
     assert rows == []
     assert len(sink) == 1 and "ghost" in sink[0]
-    assert mod.PROFILE_ERRORS == [], "全局被写脏了，并发下会串台"
+    assert mod.uf_data.PROFILE_ERRORS == [], "全局被写脏了，并发下会串台"
 
 
 def test_build_report_warnings_come_from_own_load(mod, monkeypatch):
@@ -57,7 +57,7 @@ def test_build_report_warnings_come_from_own_load(mod, monkeypatch):
         sink.append("injected failure")
         return rows
 
-    monkeypatch.setattr(mod, "load_rows", fake_load)
-    mod.PROFILE_ERRORS = ["stale from another request"]
+    monkeypatch.setattr(mod.uf_data, "load_rows", fake_load)
+    mod.uf_data.PROFILE_ERRORS = ["stale from another request"]
     rep = mod.build_report("date", "2026-11-19")
     assert rep.get("warnings") == ["injected failure"]

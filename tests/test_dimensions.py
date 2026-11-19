@@ -104,6 +104,10 @@ def _fixture(tmp_path: Path) -> Path:
 def _load(home: Path, name: str = "usage_full_dim_test"):
     os.environ["HERMES_HOME"] = str(home)
     os.environ.pop("HERMES_PROFILE", None)
+    # 子模块必须一起重载：uf_data 在 import 时就固化 LOCAL/TITLE/QUIPS，
+    # 只重载薄壳会读到上一次加载的环境（2026-11-20 拆模块后新增）
+    for _sub in ("uf_data", "uf_text", "uf_png"):
+        sys.modules.pop(_sub, None)
     spec = importlib.util.spec_from_file_location(name, SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
@@ -216,13 +220,22 @@ def test_image_still_renders_png(tmp_path):
 # ── 7. 接线：新维度必须真的被渲染函数调用（防「定义了但没接线」）─────────────
 
 def _spy(mod, names):
+    """按名字找到真正的定义所在的子模块再打补丁。
+
+    2026-11-20 拆包后 `mod.load_rows` 只是薄壳里的引用副本，patch 它不会影响
+    uf_data 内部调用自己的那份 —— 必须打到 uf_data 上才真的被调用到。
+    """
     calls = []
     for name in names:
-        orig = getattr(mod, name)
+        # `from uf_data import by_source` 会在 uf_text/uf_png 里留一份函数引用副本，
+        # 只 patch 定义处（uf_data）不会影响已经拿走的引用 —— 所有持有它的模块都要换。
+        owners = [m for m in (mod.uf_data, mod.uf_text, mod.uf_png) if hasattr(m, name)] or [mod]
+        orig = getattr(owners[0], name)
         def wrapper(*a, __n=name, __o=orig, **k):
             calls.append(__n)
             return __o(*a, **k)
-        setattr(mod, name, wrapper)
+        for owner in owners:
+            setattr(owner, name, wrapper)
     return calls
 
 

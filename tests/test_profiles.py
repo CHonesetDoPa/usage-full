@@ -84,6 +84,10 @@ def _fixture(tmp_path: Path) -> Path:
 def _load(home: Path, name: str = "usage_full_profiles_test"):
     os.environ["HERMES_HOME"] = str(home)
     os.environ.pop("HERMES_PROFILE", None)  # 主库 label 只由路径决定，避免受宿主环境影响
+    # 子模块必须一起重载：uf_data 在 import 时就固化 LOCAL/TITLE/QUIPS，
+    # 只重载薄壳会读到上一次加载的环境（2026-11-20 拆模块后新增）
+    for _sub in ("uf_data", "uf_text", "uf_png"):
+        sys.modules.pop(_sub, None)
     spec = importlib.util.spec_from_file_location(name, SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
