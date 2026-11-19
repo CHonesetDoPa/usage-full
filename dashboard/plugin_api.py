@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
@@ -85,13 +85,13 @@ def _load() -> Any:
 WINDOW_KEYS = {"today", "7d", "30d", "all"}
 
 
-def _parse_window(window: str, date: Optional[str]) -> tuple[str, Optional[str]]:
+def _parse_window(window: str, date: str | None) -> tuple[str, str | None]:
     """``window`` → (kind, date). Accepts today|7d|30d|all|date."""
     if date:
         try:
             time.strptime(date, "%Y-%m-%d")
         except ValueError:
-            raise HTTPException(status_code=400, detail="date 必须是 YYYY-MM-DD")
+            raise HTTPException(status_code=400, detail="date 必须是 YYYY-MM-DD") from None
         return "date", date
     w = (window or "today").strip().lower()
     if w not in WINDOW_KEYS:
@@ -100,7 +100,7 @@ def _parse_window(window: str, date: Optional[str]) -> tuple[str, Optional[str]]
     return w, None
 
 
-def _args(kind: str, date: Optional[str], limit: int, profile: Optional[str]) -> SimpleNamespace:
+def _args(kind: str, date: str | None, limit: int, profile: str | None) -> SimpleNamespace:
     ns = SimpleNamespace(all=False, date=None, days=None, limit=limit,
                          profile=profile, aspect="tall")
     if kind == "all":
@@ -131,7 +131,7 @@ def _known_profiles(mod: Any) -> list[str]:
         return []
 
 
-def _check_profile(mod: Any, profile: Optional[str]) -> Optional[str]:
+def _check_profile(mod: Any, profile: str | None) -> str | None:
     if not profile:
         return None
     labels = _known_profiles(mod)
@@ -143,11 +143,11 @@ def _check_profile(mod: Any, profile: Optional[str]) -> Optional[str]:
 
 # ---------------------------------------------------------------- aggregation
 
-def _rows_for(mod: Any, profile: Optional[str]) -> list:
+def _rows_for(mod: Any, profile: str | None) -> list:
     try:
         return mod.load_rows(profile=profile)
     except SystemExit:  # discover_dbs() exits on a bad profile
-        raise HTTPException(status_code=404, detail=f"未找到 profile {profile!r}")
+        raise HTTPException(status_code=404, detail=f"未找到 profile {profile!r}") from None
 
 
 def _skills_block(mod: Any, lo: float, hi: float) -> dict[str, Any]:
@@ -175,7 +175,7 @@ def _skills_block(mod: Any, lo: float, hi: float) -> dict[str, Any]:
                 "rows": [], "rest": 0, "rest_n": 0, "rest_tok": 0}
 
 
-def _build_report(kind: str, date: Optional[str], limit: int, profile: Optional[str]) -> dict[str, Any]:
+def _build_report(kind: str, date: str | None, limit: int, profile: str | None) -> dict[str, Any]:
     """面板的报表聚合 —— 直接调 usage_full.build_report。
 
     2026-11-18 起聚合只有一份实现：``usage_full.py`` 的 ``build_report()``。面板、
@@ -187,7 +187,7 @@ def _build_report(kind: str, date: Optional[str], limit: int, profile: Optional[
     try:
         return mod.build_report(kind, date, limit, profile)
     except SystemExit:  # discover_dbs() 对坏 profile 会退出
-        raise HTTPException(status_code=404, detail=f"未找到 profile {profile!r}")
+        raise HTTPException(status_code=404, detail=f"未找到 profile {profile!r}") from None
 
 
 def _prune_cache(directory: Path, keep: int = 40, max_age_days: int = 14) -> int:
@@ -232,7 +232,7 @@ def _read_choices() -> dict:
     一旦任一侧点过版式，两边都跟着那份记录走。
     """
     out = {"theme": "dark", "aspect": "16:10"}
-    for key, default in (("theme", "dark"), ("aspect", "16:10")):
+    for key, _default in (("theme", "dark"), ("aspect", "16:10")):
         try:
             val = (STATE_DIR / f"usage_{key}.txt").read_text(encoding="utf-8").strip()
         except OSError:
@@ -259,9 +259,9 @@ def _remember_choices(theme: str, aspect: str) -> None:
 
 @router.get("/report")
 def report(window: str = Query("today", description="today|7d|30d|all"),
-           date: Optional[str] = Query(None, description="YYYY-MM-DD（优先于 window）"),
+           date: str | None = Query(None, description="YYYY-MM-DD（优先于 window）"),
            limit: int = Query(5, ge=1, le=50),
-           only: Optional[str] = Query(None, description="只统计这个 profile（默认跨全部 profile）")) -> JSONResponse:
+           only: str | None = Query(None, description="只统计这个 profile（默认跨全部 profile）")) -> JSONResponse:
     # NOT ``profile``: the dashboard's fetchJSON appends ``?profile=<active>`` to every plugin
     # call for its own routing/secret scope. Taking that name as a filter silently reduced the
     # panel to the launch profile (sub's 80% of today's tokens vanished).
@@ -272,8 +272,8 @@ def report(window: str = Query("today", description="today|7d|30d|all"),
 
 
 @router.get("/image")
-def image(window: str = Query("today"), date: Optional[str] = Query(None),
-          limit: int = Query(5, ge=1, le=50), only: Optional[str] = Query(None),
+def image(window: str = Query("today"), date: str | None = Query(None),
+          limit: int = Query(5, ge=1, le=50), only: str | None = Query(None),
           aspect: str = Query("tall"), theme: str = Query("dark")) -> FileResponse:
     kind, d = _parse_window(window, date)
     if aspect not in ("tall", "16:9", "16:10"):
@@ -301,7 +301,7 @@ def image(window: str = Query("today"), date: Optional[str] = Query(None),
             # raw 走参数传给渲染器：以前写 mod.RAW_ROWS 全局，面板并发时会串台
             mod.render_image(rows, rows, ns, str(path), raw_rows=raw)
         except SystemExit:
-            raise HTTPException(status_code=404, detail=f"未找到 profile {only!r}")
+            raise HTTPException(status_code=404, detail=f"未找到 profile {only!r}") from None
         if not path.is_file():
             raise HTTPException(status_code=500, detail="PNG 渲染失败")
         _remember_choices(theme, aspect)

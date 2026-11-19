@@ -1,4 +1,6 @@
-"""usage-full plugin — ``/usagedetails``：token 用量报表 = 本会话实时块 + 跨窗口聚合账单，默认直发 PNG 图片（sendPhoto）。
+"""usage-full plugin — ``/usagedetails``：token 用量报表。
+
+本会话实时块 + 跨窗口聚合账单，默认直发 PNG 图片（sendPhoto）。
 
 设计要点（与 quick_commands.exec 版本的关键差别）：
 
@@ -17,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -205,7 +208,7 @@ _THEME_FILE = os.path.join(HERMES_HOME, "state", "usage_theme.txt")
 def _remembered_theme() -> str:
     """上次用过的配色；读不到就返回空串（= 用脚本默认的 dark）。"""
     try:
-        with open(_THEME_FILE, "r", encoding="utf-8") as f:
+        with open(_THEME_FILE, encoding="utf-8") as f:
             val = f.read().strip().lower()
     except OSError:
         return ""
@@ -237,7 +240,7 @@ def _remember_aspect(aspect: str) -> None:
 def _remembered_aspect() -> str:
     """面板上选过的版式；空串 = 用脚本默认的 tall。"""
     try:
-        with open(_ASPECT_FILE, "r", encoding="utf-8") as f:
+        with open(_ASPECT_FILE, encoding="utf-8") as f:
             val = f.read().strip()
     except OSError:
         return ""
@@ -322,7 +325,7 @@ def _message_thread_payload(chat_id: str, thread_id: str) -> dict:
 
 # ── handler ─────────────────────────────────────────────────────────────────
 
-def _split_long_png(path: str, max_side: int = 2560) -> "list[str]":
+def _split_long_png(path: str, max_side: int = 2560) -> list[str]:
     """Telegram photo 通道长边硬顶 2560：超长的长图按「整行背景色」切开，保住原分辨率。
 
     背景：图片以 photo 形式发送时，Telegram 保留的最大副本是长边 2560、并且会重编码成
@@ -342,7 +345,7 @@ def _split_long_png(path: str, max_side: int = 2560) -> "list[str]":
 
     # 逐行判断是不是纯背景行：把图缩到 16 宽再按行取极值，比逐行 crop 快两个数量级
     bg = rgb.getpixel((8, 8))
-    resample = getattr(getattr(Image, "Resampling", Image), "BOX")
+    resample = getattr(Image, "Resampling", Image).BOX
     probe = rgb.resize((16, height), resample)
     raw = probe.get_flattened_data() if hasattr(probe, "get_flattened_data") else probe.getdata()
     data = list(raw)  # type: ignore[arg-type]  # Pillow 的标注不准，运行时可迭代
@@ -435,8 +438,8 @@ def _send_image(token: str, chat_id: str, thread_id: str, path: str,
         detail = str(exc)
         reader = getattr(exc, "read", None)
         if callable(reader):
-            try: detail = reader().decode("utf-8", "replace") or detail
-            except Exception: pass
+            with contextlib.suppress(Exception):
+                detail = reader().decode("utf-8", "replace") or detail
         return False, detail.replace(token, "[REDACTED]")[:300].replace("\n", " ")
     if isinstance(body, dict) and body.get("ok"):
         return True, ""
@@ -444,7 +447,7 @@ def _send_image(token: str, chat_id: str, thread_id: str, path: str,
     return False, desc.replace(token, "[REDACTED]")[:300]
 
 
-def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str = "", dry_run: bool = False) -> "str | None":
+def _handle(raw_args: str = "", target: tuple | None = None, live_block: str = "", dry_run: bool = False) -> str | None:
     """Handle a manual report; dry_run returns the PNG path without uploading."""
     mode, script_args = _parse_args(raw_args)
     if mode == "help":
@@ -486,7 +489,14 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
 
             date_arg = next((script_args[i+1] for i, x in enumerate(script_args[:-1]) if x == "--date"), None)
             days_arg = next((script_args[i+1] for i, x in enumerate(script_args[:-1]) if x == "--days"), None)
-            slug = "all" if "--all" in script_args else date_arg or (f"last{days_arg}d" if days_arg else datetime.now(GMT8).strftime("%Y-%m-%d"))
+            if "--all" in script_args:
+                slug = "all"
+            elif date_arg:
+                slug = date_arg
+            elif days_arg:
+                slug = f"last{days_arg}d"
+            else:
+                slug = datetime.now(GMT8).strftime("%Y-%m-%d")
             image_path = os.path.join(HERMES_HOME, "cache", "usage", f"usage-{slug}-{datetime.now(GMT8):%H%M%S}.png")
             generated = _run_report([*script_args, "--image", image_path], live_block)
             if generated.startswith("usagedetails:") or not os.path.isfile(generated):
@@ -526,7 +536,7 @@ def _handle(raw_args: str = "", target: "tuple | None" = None, live_block: str =
 # ``pre_gateway_dispatch`` 在忙碌分流**之前**触发，是官方为此提供的扩展点；两种状态都走它，
 # 只有一条代码路径，输出也就完全一致。
 
-def _match_command(text: str) -> "str | None":
+def _match_command(text: str) -> str | None:
     """``/usagedetails ...`` → 参数字符串；否则 None。兼容 ``@botname`` 与下划线写法。"""
     text = (text or "").strip()
     if not text.startswith("/"):

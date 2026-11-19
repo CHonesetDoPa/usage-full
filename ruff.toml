@@ -1,0 +1,19 @@
+# ruff 配置：让「代码层检查」有固定口径，不用每次手敲一长串 --select。
+# 用法：ruff check .        （在 /opt/data/plugins/usage-full 下）
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "C4", "RET", "PIE"]
+ignore = [
+    # 复杂度只看不拦：tall/wide 两个渲染函数天生几百行，拆包在 roadmap 里，
+    # 拦下来只会逼人加 noqa。
+    "C901",
+    # 行尾空白之类交给编辑器，不进门禁
+    "W291",
+    "W293",
+]
+
+[lint.per-file-ignores]
+# 测试里 assert 是主要工作方式，不做「断言里的常量比较」之类的挑刺
+"tests/*" = ["B011"]

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Hermes token 用量报表 —— /usagedetails 的后端。
 
 本会话实时块（模型 / token / 上下文窗口 / 分类预估占用）由网关插件从 live agent 取到，
@@ -39,10 +38,10 @@ import sqlite3
 import sys
 import unicodedata
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from zoneinfo import ZoneInfo
 
-def _resolve_tz() -> "ZoneInfo":
+def _resolve_tz() -> ZoneInfo:
     """时区：USAGE_FULL_TZ（IANA 名）→ 默认 Asia/Shanghai，坏名字只警告不连坐。"""
     name = (os.environ.get("USAGE_FULL_TZ") or "").strip()
     if name:
@@ -433,11 +432,11 @@ def fmt(n: int) -> str:
 
 
 def hhmm(ts: float) -> str:
-    return datetime.fromtimestamp(ts, timezone.utc).astimezone(GMT8).strftime("%m-%d %H:%M")
+    return datetime.fromtimestamp(ts, UTC).astimezone(GMT8).strftime("%m-%d %H:%M")
 
 
 def g8date(ts: float) -> date:
-    return datetime.fromtimestamp(ts, timezone.utc).astimezone(GMT8).date()
+    return datetime.fromtimestamp(ts, UTC).astimezone(GMT8).date()
 
 
 def group(rows, key):
@@ -463,7 +462,7 @@ def by_session(rows) -> list[dict]:
 
 
 def by_hour(rows) -> list[tuple[int, list[int]]]:
-    g = group(rows, lambda r: datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour)
+    g = group(rows, lambda r: datetime.fromtimestamp(r[0], UTC).astimezone(GMT8).hour)
     return sorted((h, agg(rs)) for h, rs in g.items())
 
 
@@ -562,7 +561,7 @@ def spread_rows(rows, weights=None) -> list[tuple]:
         tot_w = sum(ws)
         # 摊分后取整：每块按比例四舍五入，误差全部塞给「最后一块有量的」，
         # 这样分摊前后总量严格相等，后面所有聚合都还是整数（面板和命令不会差 1 tok）。
-        live = [(b, bw) for b, bw in zip(buckets, ws) if bw > 0]
+        live = [(b, bw) for b, bw in zip(buckets, ws, strict=False) if bw > 0]
         acc = [0, 0, 0, 0, 0, 0]
         for idx, (b, bw) in enumerate(live):
             f = bw / tot_w
@@ -1392,7 +1391,7 @@ def efficiency_stats(day, roles=None) -> dict:
     # 「每小时」要按「有记录的 小时槽」算，不能只数 0–23 有哪几个钟点 ——
     # --all / 7d 时 24 个钟点全都出现过，拿 5.2B 除 24 会得到一个假的小时值。
     slots = {(g8date(r[0]).isoformat(),
-              datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour) for r in day}
+              datetime.fromtimestamp(r[0], UTC).astimezone(GMT8).hour) for r in day}
     hours = len(slots)
     return {
         "tokens": int(round(tot)),
@@ -1982,7 +1981,8 @@ def render_plain(rows, all_rows, args, raw_rows=None) -> str:
     st = session_stats(day, meta_all, raw=raw_in_window(_raw_all, lo, hi))
     L.append("")
     L.append("【会话画像】 一口气烧多深")
-    L.append(f"  会话数 {st['count']} · 平均调用 {st['avg_calls']:.1f} · 平均 tokens {fmt(round(st['avg_tokens']))} · 峰值上下文 {fmt(st['peak_context'])}")
+    L.append(f"  会话数 {st['count']} · 平均调用 {st['avg_calls']:.1f}"
+             f" · 平均 tokens {fmt(round(st['avg_tokens']))} · 峰值上下文 {fmt(st['peak_context'])}")
     # Profile × 类别
     L.append("")
     L.append("【Profile × 类别】 每个我在干什么")
@@ -2048,20 +2048,33 @@ def render_plain(rows, all_rows, args, raw_rows=None) -> str:
 # 配色主题：暗色是原来那套；亮色不是机械反色，而是逐色重调过对比度
 # （深底上的 #f4b544 挪到白底会发糊，必须换成更深的琥珀 #c07c12）
 
+def _compact(n) -> str:
+    """1.2B / 439.5M / 837k —— 两版渲染共用的数字缩写。
+
+    以前 tall / wide 各自内嵌一份六行 if 链（一行多语句），改一次要改两处。
+    """
+    n = float(n)
+    for lim, suf, dec in ((1_000_000_000, "B", 1), (1_000_000, "M", 1),
+                          (10_000, "k", 0), (1_000, "k", 1)):
+        if n >= lim:
+            return f"{n / lim:.{dec}f}{suf}"
+    return f"{int(n):,}"
+
+
 THEMES = {
-    "dark": dict(
-        bg="#0d1118", panel="#151b25", line="#283243",
-        ink="#edf2f8", muted="#a8b4c5", dim="#738198",
-        amber="#f4b544", green="#43c995", blue="#75a8ff",
-        bubble="#1b2331", track="#222c3a", bar2="#7d6431", bar2b="#8b6a32",
-        axis="#3b4b60",
-    ),
-    "light": dict(
-        bg="#f2f5fa", panel="#ffffff", line="#c6d1e0", axis="#9fadc2",
-        ink="#10151c", muted="#39445a", dim="#55637a",
-        amber="#a1670a", green="#0a7f56", blue="#2058b8",
-        bubble="#e8eff9", track="#e6edf7", bar2="#c9963f", bar2b="#b98c38",
-    ),
+    "dark": {
+        "bg": "#0d1118", "panel": "#151b25", "line": "#283243",
+        "ink": "#edf2f8", "muted": "#a8b4c5", "dim": "#738198",
+        "amber": "#f4b544", "green": "#43c995", "blue": "#75a8ff",
+        "bubble": "#1b2331", "track": "#222c3a", "bar2": "#7d6431", "bar2b": "#8b6a32",
+        "axis": "#3b4b60",
+    },
+    "light": {
+        "bg": "#f2f5fa", "panel": "#ffffff", "line": "#c6d1e0", "axis": "#9fadc2",
+        "ink": "#10151c", "muted": "#39445a", "dim": "#55637a",
+        "amber": "#a1670a", "green": "#0a7f56", "blue": "#2058b8",
+        "bubble": "#e8eff9", "track": "#e6edf7", "bar2": "#c9963f", "bar2b": "#b98c38",
+    },
 }
 
 
@@ -2104,13 +2117,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     f_value = font(33, True)
     now = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M ") + tz_text()
 
-    def compact(n):
-        n = float(n)
-        if n >= 1_000_000_000: return f"{n/1_000_000_000:.1f}B"
-        if n >= 1_000_000: return f"{n/1_000_000:.1f}M"
-        if n >= 10_000: return f"{n/1_000:.0f}k"
-        if n >= 1_000: return f"{n/1_000:.1f}k"
-        return f"{int(n):,}"
+    compact = _compact
 
     if getattr(args, "aspect", "tall") in ("16:9", "16:10") and day:
         return _render_wide(rows, all_rows, args, path, day, label, raw_rows=raw_rows)
@@ -2213,7 +2220,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     _sess_rest_calls = max(0.0, a[0] - sum(s["calls"] for s in tops))
     _sess_rows = len(tops) + (1 if _sess_rest else 0)
     series = trend_series(day, all_rows)
-    hours = {h: x for h, x in by_hour(day)}
+    hours = dict(by_hour(day))
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     split = load_messages_per_profile(lo_m, hi_m)
     if getattr(args, "profile", None):
@@ -2782,19 +2789,15 @@ def _render_wide(_rows, all_rows, args, path: str, day, label: str, raw_rows=Non
                 pass
         return ImageFont.load_default()
 
-    px = lambda base: max(10, round(base * S))
+    def px(base: float) -> int:
+        """按 S 缩放字号，最小 10px。"""
+        return max(10, round(base * S))
     f_title, f_section = font(px(42), True), font(px(25), True)
     f_label, f_body, f_small = font(px(18)), font(px(20)), font(px(15))
     f_row = font(px(17))
     now = datetime.now(GMT8).strftime("%H:%M")
 
-    def compact(n):
-        n = float(n)
-        if n >= 1_000_000_000: return f"{n/1_000_000_000:.1f}B"
-        if n >= 1_000_000: return f"{n/1_000_000:.1f}M"
-        if n >= 10_000: return f"{n/1_000:.0f}k"
-        if n >= 1_000: return f"{n/1_000:.1f}k"
-        return f"{int(n):,}"
+    compact = _compact
 
     a, total, lifetime = agg(day), io(agg(day)), agg(all_rows)
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
@@ -2807,7 +2810,7 @@ def _render_wide(_rows, all_rows, args, path: str, day, label: str, raw_rows=Non
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
     stats = session_stats(day, meta_all, raw=raw_in_window(_raw_all, lo_m, hi_m))
     series = trend_series(day, all_rows)
-    hours = {h: x for h, x in by_hour(day)}
+    hours = dict(by_hour(day))
     split = load_messages_per_profile(lo_m, hi_m)
     if getattr(args, "profile", None):
         keep = {lbl for lbl, _ in discover_dbs(profile=args.profile)}
@@ -3195,7 +3198,7 @@ def main() -> None:
         except Exception:
             print(f"未知时区 {args.tz!r}（要 IANA 名，例如 Asia/Shanghai / Europe/Berlin）",
                   file=sys.stderr)
-            raise SystemExit(2)
+            raise SystemExit(2) from None
 
     if args.date:
         # 正则挡不住「2026-13-45」这种格式对、日期不存在的输入，必须真解析一次
@@ -3204,7 +3207,7 @@ def main() -> None:
         except ValueError:
             print(f"date 不是有效日期（YYYY-MM-DD，例如 2026-11-01）：{args.date}",
                   file=sys.stderr)
-            raise SystemExit(2)
+            raise SystemExit(2) from None
     if args.days is not None and args.days < 1:
         print("days 至少是 1", file=sys.stderr)
         raise SystemExit(2)
