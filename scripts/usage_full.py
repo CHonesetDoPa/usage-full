@@ -37,6 +37,7 @@ import os
 import re
 import sqlite3
 import sys
+import unicodedata
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1757,6 +1758,30 @@ def skill_lines(lo: float, hi: float) -> list[str]:
     return L
 
 
+def _dw(s: str) -> int:
+    """等宽终端里的显示宽度：CJK / 全角符号算 2 列，其余算 1。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
+
+
+def _decorate(text: str, width: int = 54) -> str:
+    """纯文本报告的分区线：给每个「【…】」标题右侧补一条横线。
+
+    标题字面量一个字都不动（`test_dimensions` 按「【按来源」这类前缀断言），只加尾巴。
+    终端里没有颜色和卡片，一条横线就能把七个分区一眼分开。
+    """
+    out = []
+    for line in text.split("\n"):
+        if line.startswith("【"):
+            body = line.rstrip()
+            room = width - _dw(body) - 1
+            # 标题自己就快占满一行（比如【技能调用频次】带统计摘要）时不再补线，
+            # 否则只剩一两个「─」，比不补更难看
+            out.append(body + (" " + "─" * room if room >= 6 else ""))
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def render_plain(rows, all_rows, args) -> str:
     lo, hi, label = window(args)
     day = [r for r in rows if lo <= r[0] < hi]
@@ -1767,15 +1792,18 @@ def render_plain(rows, all_rows, args) -> str:
         f"{hhmm(day[0][0])} → {hhmm(max(r[10] for r in day))}"
         if day else "无记录"
     )
-    L.append(f"🐾 {TITLE} (details)")
+    L.append(f"🐾 {TITLE} (details)" if TITLE else "🐾 (details)")
     if SUBTITLE:
         L.append(SUBTITLE)
-    L.append(f"窗口 {label}")
-    L.append(f"覆盖 {span} · {tz_text()} · 生成于 {now8.strftime('%Y-%m-%d %H:%M')}")
-
+    # 顶部压成「标题 / 窗口 / 数据源+生成时间」三行 + 一条粗线：原来四条元信息各自一行太散
+    L.append(f"{label} · {span} · {tz_text()}")
     _dbs = discover_dbs(profile=getattr(args, "profile", None))
+    _tail = f"生成于 {now8.strftime('%Y-%m-%d %H:%M')}"
     if len(_dbs) > 1 or getattr(args, "profile", None):
-        L.append(f"数据源 {len(_dbs)} 个 profile：{', '.join(lbl for lbl, _ in _dbs)}")
+        _tail = (f"数据源 {len(_dbs)} 个 profile（{', '.join(lbl for lbl, _ in _dbs)}）"
+                 f" · " + _tail)
+    L.append(_tail)
+    L.append("━" * 54)
 
     if LIVE_BLOCK:
         L.append("")
@@ -1786,7 +1814,7 @@ def render_plain(rows, all_rows, args) -> str:
         L.append("")
         L.append("窗口内没有任何模型调用记录。")
         L.extend(skill_lines(lo, hi))
-        return "\n".join(L)
+        return _decorate("\n".join(L))
 
     a = agg(day)
     tot = io(a)
@@ -1996,7 +2024,7 @@ def render_plain(rows, all_rows, args) -> str:
     L.append("")
     L.append(f"—— {footer_line()}")
     L.append("更多窗口: /usagedetails all / days N / date YYYY-MM-DD / plain")
-    return "\n".join(L)
+    return _decorate("\n".join(L))
 
 
 # --------------------------------------------------------------------------

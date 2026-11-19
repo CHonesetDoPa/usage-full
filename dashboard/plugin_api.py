@@ -211,9 +211,14 @@ def _cached(cache: dict, key: tuple, ttl: float, producer) -> Any:
 
 
 def _read_choices() -> dict:
-    """面板打开时用它对齐「上次选的设置」，避免面板显示暗色而 /usagedetails 其实是亮色。"""
-    out = {"theme": "dark", "aspect": "tall"}
-    for key, default in (("theme", "dark"), ("aspect", "tall")):
+    """面板打开时用它对齐「上次选的设置」，避免面板显示暗色而 /usagedetails 其实是亮色。
+
+    没记录过时面板默认**宽版 16:10**（2026-11-20 CC：desktop 是宽屏，横版才用得舒服）；
+    Telegram 那边仍默认 tall（``__init__._remembered_aspect()`` 空串 → 脚本默认）。
+    一旦任一侧点过版式，两边都跟着那份记录走。
+    """
+    out = {"theme": "dark", "aspect": "16:10"}
+    for key, default in (("theme", "dark"), ("aspect", "16:10")):
         try:
             val = (STATE_DIR / f"usage_{key}.txt").read_text(encoding="utf-8").strip()
         except OSError:
