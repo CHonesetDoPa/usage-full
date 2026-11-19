@@ -1595,6 +1595,10 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
             "session_stats": {}, "cumulative": {}, "anomaly": {},
             "prompt": prompt_stats(lo, hi, profile), "efficiency": {}, "health": {},
         })
+        # 空窗口也要把读库失败带出去：以前这里直接 return，读不到库时报表显示
+        # 「无记录」却一个 warning 都没有，看不出是真没数据还是库挂了（2026-11-20）
+        if _load_errors:
+            report["warnings"] = list(_load_errors)
         return report
 
     a = agg(day)
