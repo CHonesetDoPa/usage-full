@@ -2852,13 +2852,16 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         return (txt + "…") if txt else ""
 
     # ── 抬头 ────────────────────────────────────────────────────────────────
-    d.rounded_rectangle((M, 62, M + 12, 148), 6, fill=AMBER)
-    d.text((M + 34, 54), f"{TITLE} · /usagedetails", font=f_title, fill=INK)
+    d.rounded_rectangle((M, 52, M + 12, 160), 6, fill=AMBER)
+    d.text((M + 34, 32), f"{TITLE} · /usagedetails", font=f_title, fill=INK)
     _dbs = discover_dbs(profile=getattr(args, "profile", None))
-    d.text((M + 36, 134), fit(f"{label}   ·   {tz_text()}   ·   管线 {len(_dbs)} 个 profile", f_body, 900),
+    # 抬头 y=122：中文字形降部会探到 y+41，原 134 时下缘压到 169 而条背景从 171 起，
+    # 只隔 2px 看着就是「条压在字上」。标题同轴上移 14px、竖条跟着拉长，
+    # 现在标题 61..117、抬头 126..163、条 171 → 上下各留 8~9px
+    d.text((M + 36, 122), fit(f"{label}   ·   {tz_text()}   ·   管线 {len(_dbs)} 个 profile", f_body, 900),
            font=f_body, fill=MUTED)
     rtext(f"数据源 {' + '.join(lbl for lbl, _ in _dbs)}   ·   生成于 {now}   ·   {aspect}",
-          W - M, 134, f_body, DIM)
+          W - M, 122, f_body, DIM)
 
     # ── 一句话结论 ─────────────────────────────────────────────────────────
     d.rounded_rectangle((M, 170, W - M, 226), 18, fill=TH["bubble"], outline=LINE, width=1)
