@@ -2095,7 +2095,8 @@ def render_image(rows, all_rows, args, path: str) -> str:
     trend_h = 360
     yt = yk + kpi_h + 26
     y2 = yt + trend_h + 26
-    row2_h = max(260, 196 + 75 * max(1, len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
+    # 双栏后卡高按每栏行数算（左栏行多一行），页面随之收紧
+    row2_h = max(260, 196 + 75 * max(1, (len(sources) + 1) // 2))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
     y3 = y2 + row2_h + 26
     tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
     lower_h = max(126 + 75 * len(tops) + 22, tool_h)
@@ -2241,73 +2242,36 @@ def render_image(rows, all_rows, args, path: str) -> str:
     d.line((px, py + ph + 4, px + pw, py + ph + 4), fill=TH["axis"], width=2)
 
     # ── 按类别 / 按来源 ────────────────────────────────────────────────────
-    # 按类别已并入来源 × 类别（2026-11-19 CC：来源 × 类别更细，不必再单列类别）
-    # 卡内并排：左 = 来源×类别列表（条 √），右 = 来源 × 24 小时热力（每行按自身峰值归一）
-    _list_w = 1080
-    _hx = M + _list_w + 150
+    # 按类别已并入来源 × 类别（2026-11-19 CC：来源 × 类别更细，不必再单列类别）。
+    # 右半的热力/标签云/帕累托都试过一轮回（CC 全判「不直观」）：落定 = 一张卡双栏列表，
+    # 行内补命中率，卡高减半、后续卡整体上移，页面不再空旷。
     card(M, y2, W - 2 * M, row2_h, "按来源 × 类别",
-         f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 条长 √ 刻度 · 占全天；右侧 = 各来源 24 小时分布（按自身峰值归一）")
+         f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 条长 √ 刻度 · 占全天 · 含命中率")
     smax = max((tk for _s, _c, tk in sources), default=0) or 1
-    _srcw = _list_w - 76
-    for i, (src_name, calls, tk) in enumerate(sources):
-        yy = y2 + 114 + i * 75
-        d.text((M + 38, yy), fit(str(src_name), f_label, _srcw - 380), font=f_label, fill=INK)
-        rtext(fmt(tk), M + _list_w - 38, yy, f_label, AMBER)
-        d.text((M + 38, yy + 34), f"占 {pct(tk, total)}", font=f_small, fill=DIM)
-        rtext(f"{fmt(calls)} 次", M + 250, yy + 34, f_small, DIM)
-        bar(M + 38, yy + 64, _srcw, 7, sqrt_share(tk, smax), BLUE)
-    _stk = sum(tk for _s, _c, tk in src_tot) or 1
-    d.text((M + 38, y2 + row2_h - 62),
-           fit(f"最大来源占 {share(max((tk for _s, _c, tk in src_tot), default=0), _stk):.0f}%",
-               f_small, _srcw), font=f_small, fill=DIM)
-
-    # 右：来源×类别 × 24 小时热力 —— 行与左侧列表同一行、同一个键，逐行可对照；
-    # 每行按自身峰值归一（不然 telegram 95% 会把别的行压成全黑）
-    _hmeta = load_session_meta(profile=getattr(args, "profile", None))
-    _pair_hour = {}
+    _half = (W - 2 * M - 26) // 2
+    _hits = {}
     for r in day:
         prof = r[11] if len(r) > 11 else "default"
-        m = _hmeta.get((prof, r[8]))
+        m = load_session_meta(profile=getattr(args, "profile", None)).get((prof, r[8]))
         _src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
-        _hh = datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour
-        _key = (str(_src), str(r[7] or "main"))
-        _slot = _pair_hour.setdefault(_key, {})
-        _slot[_hh] = _slot.get(_hh, 0) + (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
-    _hcell = (W - M - 38 - _hx) / 24
-    _hch = 52
-    for _c in range(24):
-        if _c % 4 == 0:
-            d.text((int(_hx + _c * _hcell + _hcell / 2 - 12), y2 + 88), f"{_c:02d}",
-                   font=f_small, fill=DIM)
-    _listed = set()
-    for src_name, *_ in sources:
-        if "·" in str(src_name):
-            _a, _b = str(src_name).split("·", 1)
-            _listed.add((_a, _b))
+        _key = f"{_src}·{r[7] or 'main'}"
+        a = _hits.setdefault(_key, [0, 0])
+        a[0] += r[4] or 0
+        a[1] += r[2] or 0
     for i, (src_name, calls, tk) in enumerate(sources):
-        if "·" in str(src_name):
-            _a, _b = str(src_name).split("·", 1)
-            _slot = _pair_hour.get((_a, _b), {})
-        else:
-            # 「其他」行：把没被上面各组覆盖的键都并进来，热力行才不留空
-            _slot = {}
-            for _k, _v in _pair_hour.items():
-                if _k not in _listed:
-                    for _h, _vv in _v.items():
-                        _slot[_h] = _slot.get(_h, 0) + _vv
-        _yy = y2 + 114 + i * 75
-        _rowmax = max(_slot.values()) or 1
-        for _c in range(24):
-            _v = _slot.get(_c, 0)
-            _x0 = int(_hx + _c * _hcell)
-            _box = (_x0 + 1, _yy, _x0 + int(_hcell) - 1, _yy + _hch)
-            if not _v:
-                d.rounded_rectangle(_box, 4, fill=TH["track"])
-                continue
-            _fr = (_v / _rowmax) ** 0.5
-            # 蓝色系单色渐变：暗 (34,58,92) → 亮 (150,200,255)，和月历同一套语言
-            _col = (int(34 + 116 * _fr), int(58 + 142 * _fr), int(92 + 163 * _fr))
-            d.rounded_rectangle(_box, 4, fill=_col)
+        col, row = i // ((len(sources) + 1) // 2), i % ((len(sources) + 1) // 2)
+        x = M + col * (_half + 26)
+        _w = _half - 76
+        yy = y2 + 114 + row * 75
+        d.text((x + 38, yy), fit(str(src_name), f_label, _w - 300), font=f_label, fill=INK)
+        rtext(fmt(tk), x + _half - 38, yy, f_label, AMBER)
+        _hk = str(src_name)
+        _hc = _hits.get(_hk)
+        _hit_txt = f"命中 {share(_hc[0], _hc[0] + _hc[1]):.0f}%" if _hc and (_hc[0] + _hc[1]) else "命中 —"
+        d.text((x + 38, yy + 34),
+               fit(f"占 {pct(tk, total)} · {fmt(calls)} 次 · {_hit_txt}", f_small, _w - 320),
+               font=f_small, fill=DIM)
+        bar(x + 38, yy + 64, _w, 7, sqrt_share(tk, smax), BLUE)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
     card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title · 占全天")
