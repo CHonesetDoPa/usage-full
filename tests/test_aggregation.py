@@ -75,3 +75,47 @@ def test_report_miss_attribution_covers_tail(tmp_path):
     assert any(str(r["name"]).startswith("其他") for r in rows), rows
     assert sum(r["miss"] for r in rows) == rep["totals"]["input"], (
         sum(r["miss"] for r in rows), rep["totals"]["input"])
+
+
+def test_session_card_adds_tail_row(tmp_path, monkeypatch):
+    """会话多于 Top N 时，PNG 左卡要补「其他 N 个会话」。
+
+    否则读者会以为全天只有这 5 个会话 —— 文本版一直有「另有 N 个会话」，PNG 漏了。
+    """
+    from PIL import ImageDraw
+
+    from test_dimensions import _args, _now
+    home = _fixture(tmp_path)
+    con = sqlite3.connect(home / "state.db")
+    t = _now() - 60
+    for i in range(5):
+        sid = f"s-more-{i}"
+        con.execute(
+            "INSERT INTO session_model_usage (session_id, model, task, api_call_count,"
+            " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+            " reasoning_tokens, first_seen, last_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, "CMD/A", "main", 2, 500 + i, 20, 100, 0, 0, t, t + 5),
+        )
+        con.execute(
+            "INSERT INTO sessions (id, source, chat_type, title, api_call_count, message_count,"
+            " input_tokens, output_tokens, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (sid, "telegram", "dm", f"补充会话 {i}", 2, 3, 500, 20, t, t + 5),
+        )
+    con.commit()
+    con.close()
+
+    mod = _load(home)
+    rows = mod.load_rows()
+    seen: list[str] = []
+    real = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, msg, font=None, **kw):
+        seen.append(str(msg))
+        return real(self, xy, msg, font=font, **kw)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    mod.render_image(rows, rows, _args(), str(tmp_path / "tail.png"))
+
+    tail = [s for s in seen if s.startswith("其他 ") and s.endswith("个会话")]
+    assert len(tail) == 1, tail
+    assert int(tail[0].split()[1]) == 8 - 5, tail[0]      # 3 个原会话 + 5 个新增，Top 5 之外 3 个

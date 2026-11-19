@@ -2108,9 +2108,9 @@ def render_image(rows, all_rows, args, path: str) -> str:
             d = ImageDraw.Draw(image)
         d.rounded_rectangle((M, M, _W0 - M, _card_bot), 28, fill=PANEL, outline=LINE, width=2)
         d.text((M+40, M+34), "Hermes Token 用量", font=f_title, fill=INK)
-        d.text((M+42, M+100), label, font=f_body, fill=MUTED)
-        d.text((M+72, M+168), "窗口内没有模型调用记录", font=f_section, fill=AMBER)
-        d.text((M+72, M+222), f"生成于 {now}", font=f_body, fill=MUTED)
+        d.text((M+42, M+109), label, font=f_body, fill=MUTED)
+        d.text((M+72, M+164), "窗口内没有模型调用记录", font=f_section, fill=AMBER)
+        d.text((M+72, M+218), f"生成于 {now}", font=f_body, fill=MUTED)
         if _skrows:
             if _wide0:
                 # 宽版空数据：一张卡铺满 2560×1440，技能列表接在下半部
@@ -2165,6 +2165,12 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # PNG 里 <1% 的组并进「其他」（2026-11-19 CC）；文本与 dashboard 仍是全量
     sources = merge_under_one_pct(by_source_task(day, meta_all, top=8), io(agg(day)))
     stats = session_stats(day, meta_all, raw=raw_in_window(RAW_ROWS, lo, hi))
+    # Top N 之外还剩多少：卡片要补一行「其他 N 个会话」，否则读者会以为全天只有这 5 个
+    # （文本版一直有「另有 N 个会话」，PNG 漏了）
+    _sess_rest = max(0, stats["count"] - len(tops))
+    _sess_rest_tok = max(0, total - sum(s["total"] for s in tops))
+    _sess_rest_calls = max(0.0, a[0] - sum(s["calls"] for s in tops))
+    _sess_rows = len(tops) + (1 if _sess_rest else 0)
     series = trend_series(day, all_rows)
     hours = {h: x for h, x in by_hour(day)}
     lo_m, hi_m = day[0][0] - 1, max(r[10] for r in day) + 1
@@ -2256,7 +2262,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     _tool_head = any(_l is not None for _l, _c, _ts in _tool_panes)
     tool_h = (_tool_top + (_tool_hdr if _tool_head else 0)
               + _tool_row * _tool_rows_max + _tool_pad)
-    lower_h = max(126 + 75 * len(tops) + 22, tool_h)
+    lower_h = max(126 + 75 * _sess_rows + 22, tool_h)
     y4 = y3 + lower_h + 26
     model_h = 196 + 75 * max(1, len(models))
     ym = y4 + model_h + 26
@@ -2445,6 +2451,13 @@ def render_image(rows, all_rows, args, path: str) -> str:
         d.text((x1 + 270, _my), f"{hhmm(s['first'])}→{hhmm(s['last'])}", font=f_small, fill=DIM)
         d.text((x1 + 600, _my), fit(str(s['task']), f_small, 200), font=f_small, fill=DIM)
         rtext(f"命中 {hit(s['cache'], s['input']):.0f}%", x1 + colw - 38, _my, f_small, DIM)
+    if _sess_rest:
+        yy = y3 + 110 + len(tops) * 75
+        d.text((x1 + 38, yy), f"其他 {_sess_rest} 个会话", font=f_label, fill=MUTED)
+        rtext(fmt(_sess_rest_tok), x1 + colw - 38, yy, f_label, MUTED)
+        d.text((x1 + 38, yy + 34), f"占 {pct(_sess_rest_tok, total)}",
+               font=f_small, fill=DIM)
+        rtext(f"{fmt(round(_sess_rest_calls))} 次", x1 + 250, yy + 34, f_small, DIM)
 
     card(x2, y3, colw, lower_h, "工具结果体量", "messages 字符数 ≈tok")
     _tool_all = sum(c for _l, c, _ts in split_rows) or 1
@@ -2926,7 +2939,11 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     _room = max(1, (b2_h - 112) // ROW_H)
     tops = tops[:_room]
     rh = max(ROW_H, min(78, (b2_h - 112) // max(1, len(tops))))
-    card(M, b2_y, w_sess, b2_h, f"最烧的会话 Top {len(tops)}", "")
+    # 宽版高度锁死、塞不进尾巴行，就把「还有多少个会话」写进卡头副标题（tall 版有独立一行）
+    _w_rest = max(0, stats["count"] - len(tops))
+    _w_rest_tok = max(0, total - sum(s["total"] for s in tops))
+    card(M, b2_y, w_sess, b2_h, f"最烧的会话 Top {len(tops)}",
+         (f"占全天 · 另有 {_w_rest} 个会话 {pct(_w_rest_tok, total, 0)}" if _w_rest else "占全天"))
     for i, s in enumerate(tops):
         yy = int(b2_y + 100 + i * rh)
         tag = "" if s.get("profile") == "default" else f"{s.get('profile')}:"
