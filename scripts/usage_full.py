@@ -2863,7 +2863,10 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     # ── 一句话结论 ─────────────────────────────────────────────────────────
     d.rounded_rectangle((M, 170, W - M, 226), 18, fill=TH["bubble"], outline=LINE, width=1)
     d.rounded_rectangle((M + 22, 190, M + 30, 206), 4, fill=AMBER)
-    d.text((M + 48, 187), fit(_insight_w, f_body, W - 2 * M - 96), font=f_body, fill=INK)
+    # anchor="lm" 垂直居中：原来写死 y=187（文字顶），中文字形下缘会探到 227，
+    # 压住条底边框 226（2026-11-20 报的「提示条一点点重合」）
+    d.text((M + 48, 198), fit(_insight_w, f_body, W - 2 * M - 96), font=f_body, fill=INK,
+           anchor="lm")
 
     # ── KPI 通栏 ───────────────────────────────────────────────────────────
     kpi_y, kpi_h = 232, 190
