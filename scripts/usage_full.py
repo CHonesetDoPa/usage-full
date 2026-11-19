@@ -2265,7 +2265,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
                fill=GREEN if ("↑" in sub or "+" in sub) else (AMBER if "↓" in sub else DIM))
 
     # ── 近 7 天趋势 ────────────────────────────────────────────────────────
-    card(M, yt, W - 2 * M, trend_h, "近 7 天 · 热痕", f"{tz_text()} 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
+    card(M, yt, W - 2 * M, trend_h, "近 7 天 · 热痕", f"{tz_text()} 日界 · 读（含缓存）+ 写")
     px, py, pw, ph = M + 50, yt + 140, W - 2 * M - 100, trend_h - 230
     vmax = max((v for _dv, v in series), default=0) or 1
     slot = pw / max(1, len(series))
@@ -2290,8 +2290,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # 按类别已并入来源 × 类别（2026-11-19 CC：来源 × 类别更细，不必再单列类别）。
     # 右半的热力/标签云/帕累托都试过一轮回（CC 全判「不直观」）：落定 = 一张卡双栏列表，
     # 行内补命中率，卡高减半、后续卡整体上移，页面不再空旷。
-    card(M, y2, W - 2 * M, row2_h, "按来源 × 类别",
-         f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 条长 √ 刻度 · 占全天 · 含命中率")
+    card(M, y2, W - 2 * M, row2_h, "按来源 × 类别", "谁在点火 · 占全天")
     smax = max((tk for _s, _c, tk in sources), default=0) or 1
     _half = (W - 2 * M - 26) // 2
     _hits = {}
@@ -2319,7 +2318,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
         bar(x + 38, yy + 64, _w, 7, sqrt_share(tk, smax), BLUE)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
-    card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title · 占全天")
+    card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "占全天")
     for i, s in enumerate(tops):
         yy = y3 + 110 + i * 75
         tag = "" if s.get("profile") == "default" else f"{s.get('profile')}:"
@@ -2335,8 +2334,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
         d.text((x1 + 600, _my), fit(str(s['task']), f_small, 200), font=f_small, fill=DIM)
         rtext(f"命中 {hit(s['cache'], s['input']):.0f}%", x1 + colw - 38, _my, f_small, DIM)
 
-    card(x2, y3, colw, lower_h, "工具结果体量",
-         f"messages 字符数 ≈tok · 前 {_per_tool} 条 + 其他 · 条长 √")
+    card(x2, y3, colw, lower_h, "工具结果体量", "messages 字符数 ≈tok")
     yy = y3 + 112
     _tool_all = sum(c for _l, c, _ts in split_rows) or 1
     _tcharmax = max([_ch for _l, _c0, _ts in split_rows for _n, _c, _ch in _ts] or [1]) or 1
@@ -2368,8 +2366,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
     # 模型 / 通道：双栏（<1% 已并入其他，一般 2-3 项），行结构与来源卡一致，
     # 不再通栏一行一项 —— 6 行摊满 2056px 宽的行「看着大得多」（2026-11-19 CC）
-    card(M, y4, W - 2 * M, model_h, "模型 / 通道",
-         "tokens · 占比 · 调用 · 命中 · 思考占输出 · <1% 并入其他")
+    card(M, y4, W - 2 * M, model_h, "模型 / 通道", "tokens · 占比 · 调用 · 命中 · 思考")
     _half_m = (W - 2 * M - 26) // 2
     _rows_m = max(1, (len(models) + 1) // 2)
     for i, (name, rs) in enumerate(models):
@@ -2388,7 +2385,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
 
     # ── 缓存未命中归因（左半）────────────────────────────────────────────
     card(M, ym, _mw, miss_row_h, "缓存未命中归因",
-         fit(f"未命中 input 降序 · 合计 {fmt(a[1])}，占总 tokens {pct(a[1], total)}", f_small, _mw - 76))
+         fit(f"只算未命中 input · 合计 {fmt(a[1])}", f_small, _mw - 76))
     _mtot = a[1] or 1
     mmax = max((agg(rs)[1] for _n, rs in misses), default=0) or 1
     for i, (name, rs) in enumerate(misses):
@@ -2403,7 +2400,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
 
     # ── 技能调用频次（右半 · usage-full 自己的账本）───────────────────────
     card(_sx, ym, _sw, miss_row_h, "技能调用频次",
-         fit(f"本机账本 · 加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])} · 体量 ≈{fmt(_sk.get('tok', 0))} tok",
+         fit(f"加载 {fmt(_sk['views'])} · 改动 {fmt(_sk['edits'])} · 体量 ≈{fmt(_sk.get('tok', 0))} tok",
              f_small, _sw - 76))
     if not _sk_rows:
         d.text((_sx + 38, ym + 132), "本窗口没有技能调用记录", font=f_body, fill=MUTED)
@@ -2424,7 +2421,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # 固定画满 24 格（2026-11-19 CC 定，推翻了「只画有记录的时段」）：空时段留一道
     # 占位短柱，刻度不跳号，看的人才知道「这几个小时是真没烧」而不是「图缺了一截」。
     _hshow = list(range(24))
-    _hsub = f"{tz_text()} · 读+写 tokens · 24 小时刻度，空时段为占位"
+    _hsub = f"{tz_text()} · 读+写 tokens"
     card(M, y5, W - 2 * M, hour_h, "时段分布", _hsub)
     plot_x, plot_y, plot_w, plot_h = M + 50, y5 + 140, W - 2 * M - 100, 190
     hmax = max((io(v) for v in hours.values()), default=0)
@@ -2450,8 +2447,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
     d.line((plot_x, plot_y + plot_h + 6, plot_x + plot_w, plot_y + plot_h + 6), fill=TH["axis"], width=2)
 
     if waste_h:
-        card(M, yw, W - 2 * M, waste_h, "效率与健康",
-             "常驻 prompt 体量 · 单位产出 · 上下文压力（都是能改行为的数据）")
+        card(M, yw, W - 2 * M, waste_h, "效率与健康", "常驻 prompt · 单位产出 · 上下文")
         _wiw = (W - 2 * M - 76) // 3
         for _i, (_wk, _wv) in enumerate(_eff_pairs):
             _wx = M + 38 + (_i % 3) * _wiw
@@ -2461,8 +2457,7 @@ def render_image(rows, all_rows, args, path: str) -> str:
 
     card(M, y7, W - 2 * M, life_h, "累计至今",
          (f"全部记账窗口 · {len(_life_ds)} 天（{_life_ds[0].strftime('%m-%d')} → "
-          f"{_life_ds[-1].strftime('%m-%d')}）· 左：本月月历（格 = 一天、深浅 = 当天 tokens）"
-          f"· 中：按月总榜") if _life_ds else "全部记账窗口")
+          f"{_life_ds[-1].strftime('%m-%d')}）") if _life_ds else "全部记账窗口")
 
     def _life_num_t(n) -> str:
         return compact(n) if n >= 1_000_000 else fmt(n)
@@ -2766,7 +2761,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
 
     # ── B1 左：近 7 天趋势 ─────────────────────────────────────────────────
     tw = 1510
-    card(M, b1_y, tw, b1_h, "近 7 天 · 热痕", f"{tz_text()} 日界 · 读（含缓存）+ 写 · 空窗日只留一道爪印")
+    card(M, b1_y, tw, b1_h, "近 7 天 · 热痕", f"{tz_text()} 日界 · 读（含缓存）+ 写")
     plot_x, plot_y = M + 46, b1_y + 128
     plot_w, plot_h = tw - 92, b1_h - 196
     vmax = max((v for _dv, v in series), default=0) or 1
@@ -2792,7 +2787,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     hw = inner - tw - GAP
     hx = M + tw + GAP
     # 固定画满 24 格（同竖版）：空时段留占位短桩，刻度不跳号
-    _wh_sub = f"{tz_text()} · 读+写 tokens · 24 小时刻度，空时段为占位"
+    _wh_sub = f"{tz_text()} · 读+写 tokens"
     _wh_show = list(range(24))
     card(hx, b1_y, hw, b1_h, "时段分布", _wh_sub)
     hpx, hpy = hx + 40, b1_y + 128
@@ -2821,7 +2816,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     _room = max(1, (b2_h - 112) // ROW_H)
     tops = tops[:_room]
     rh = max(ROW_H, min(78, (b2_h - 112) // max(1, len(tops))))
-    card(M, b2_y, w_sess, b2_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title")
+    card(M, b2_y, w_sess, b2_h, f"最烧的会话 Top {len(tops)}", "")
     for i, s in enumerate(tops):
         yy = int(b2_y + 100 + i * rh)
         tag = "" if s.get("profile") == "default" else f"{s.get('profile')}:"
@@ -2900,7 +2895,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
     w_src = 980
     w_life = inner - w_src - GAP
     sx = M
-    card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火 · 触发方式 × 任务类别")
+    card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火")
     smax = max([tk for _s, _c, tk in sources], default=1) or 1
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = int(b3_y + 96 + i * 34)
@@ -2910,7 +2905,7 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
         rtext(pct(tk, total, 0), sx + w_src - 30, yy, f_row, MUTED)
 
     lx = sx + w_src + GAP
-    card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口 · 含日均与峰值单日")
+    card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口")
     lw = (w_life - 60) // 4
     def _life_num(n) -> str:
         """大数字收成 4.6B / 242M，六宫格才不会因为位数不同显得参差。"""
