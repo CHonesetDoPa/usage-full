@@ -233,7 +233,7 @@ def post_tool_call(**kwargs: Any) -> None:
     try:
         tool_name = kwargs.get("tool_name") or ""
         if tool_name not in SKILL_TOOLS:
-            return None
+            return
         record(
             tool_name=tool_name,
             args=kwargs.get("args"),
@@ -243,4 +243,4 @@ def post_tool_call(**kwargs: Any) -> None:
         )
     except Exception:
         pass
-    return None
+    return

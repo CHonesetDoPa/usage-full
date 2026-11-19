@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from test_dimensions import _args, _fixture, _load  # noqa: E402
+from test_dimensions import _fixture, _load  # noqa: E402
 
 GMT8 = timezone(timedelta(hours=8))
 

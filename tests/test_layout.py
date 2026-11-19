@@ -3,7 +3,6 @@
 这条测试是为了 2026-11-03 那次「模型卡『思考 x%』列出界 8px」回归 ——
 文字宽度只有按字体量（textlength）才知道，靠数中文字数永远量不准。
 """
-import os
 import sys
 from pathlib import Path
 

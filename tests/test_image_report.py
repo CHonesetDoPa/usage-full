@@ -38,8 +38,6 @@ def fixture_rows():
     ]
 
 import unittest
-from unittest.mock import patch
-import json
 
 class ImageReportTests(unittest.TestCase):
     def test_image_renderer_writes_a_real_png(self):
@@ -78,7 +76,8 @@ class ImageReportTests(unittest.TestCase):
         calls, photos = [], []
         originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_image")}
         original_isfile = plugin.os.path.isfile
-        plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
+        plugin._run_report = lambda args, live="": (
+            calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png"))
         plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
         plugin._send_image = lambda *a, **k: photos.append(a) or (True, "")
         plugin.os.path.isfile = lambda path: True
@@ -125,9 +124,11 @@ class ImageReportTests(unittest.TestCase):
     def test_image_mode_sends_png_and_returns_no_text_on_success(self):
         calls = []
         photos = []
-        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_image", "_target")}
+        originals = {name: getattr(plugin, name)
+                     for name in ("_run_report", "_read_env_file", "_send_image", "_target")}
         original_isfile = plugin.os.path.isfile
-        plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
+        plugin._run_report = lambda args, live="": (
+            calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png"))
         plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
         plugin._send_image = lambda *a, **k: photos.append(a) or (True, "")
         plugin._target = lambda: ("telegram", "123", "")
@@ -144,9 +145,11 @@ class ImageReportTests(unittest.TestCase):
 
     def test_image_mode_falls_back_to_plain_report_on_upload_error(self):
         calls = []
-        originals = {name: getattr(plugin, name) for name in ("_run_report", "_read_env_file", "_send_image", "_target")}
+        originals = {name: getattr(plugin, name)
+                     for name in ("_run_report", "_read_env_file", "_send_image", "_target")}
         original_isfile = plugin.os.path.isfile
-        plugin._run_report = lambda args, live="": calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png")
+        plugin._run_report = lambda args, live="": (
+            calls.append(args) or ("plain report" if "--image" not in args else "/tmp/fake.png"))
         plugin._read_env_file = lambda: {"TELEGRAM_BOT_TOKEN": "test-token"}
         plugin._send_image = lambda *a, **k: (False, "test failure")
         plugin._target = lambda: ("telegram", "123", "")

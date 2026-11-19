@@ -8,7 +8,7 @@ import importlib.util
 import os
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,7 @@ CREATE TABLE messages (
 
 
 def _now() -> float:
-    return datetime.now(timezone.utc).timestamp()
+    return datetime.now(UTC).timestamp()
 
 
 def _make_db(path: Path, rows: list[tuple], msgs: list[tuple]) -> None:
@@ -92,8 +92,8 @@ def _load(home: Path, name: str = "usage_full_profiles_test"):
 
 
 def _args(**kw):
-    base = dict(date=None, today=True, days=None, all=False,
-                image=None, limit=5, profile=None)
+    base = {"date": None, "today": True, "days": None, "all": False,
+                "image": None, "limit": 5, "profile": None}
     base.update(kw)
     return argparse.Namespace(**base)
 

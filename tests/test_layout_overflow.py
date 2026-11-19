@@ -16,6 +16,7 @@ import pytest
 from PIL import ImageDraw
 
 from test_dimensions import _fixture, _load, _make_db  # noqa: E402
+import contextlib
 
 PAD = 6
 
@@ -96,20 +97,18 @@ def _audit(mod, aspect: str, theme: str, out: Path, monkeypatch) -> list[str]:
         return real_rect(self, xy, radius, **kw)
 
     def text(self, xy, message, font=None, **kw):
-        try:
+        with contextlib.suppress(Exception):
             texts.append((str(message), self.textbbox(xy, str(message), font=font,
                                                          anchor=kw.get("anchor", "la")),
                           current["card"]))
-        except Exception:
-            pass
         return real_text(self, xy, message, font=font, **kw)
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "rounded_rectangle", rect)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
     try:
         rows = mod.load_rows()
-        args = type("A", (), dict(all=False, date=None, days=7, limit=5, profile=None,
-                                  aspect=aspect, theme=theme, image=None))()
+        args = type("A", (), {"all": False, "date": None, "days": 7, "limit": 5, "profile": None,
+                                  "aspect": aspect, "theme": theme, "image": None})()
         mod.render_image(rows, rows, args, str(out))
     finally:
         monkeypatch.setattr(ImageDraw.ImageDraw, "rounded_rectangle", real_rect)

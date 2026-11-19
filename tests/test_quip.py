@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_dimensions import _args, _fixture, _load  # noqa: E402
+from test_dimensions import _fixture, _load  # noqa: E402
 
 # 默认打仓库自带的示例池；想打自己的问候池就设 USAGE_DETAILS_GREETINGS
 POOL = Path(os.environ.get("USAGE_DETAILS_GREETINGS")
@@ -29,4 +29,6 @@ def test_every_pool_line_survives_cleaning(tmp_path):
     for line in lines:
         cleaned = mod._clean_quip(line)
         assert cleaned
-        assert not any(not (c.isascii() or "\u4e00" <= c <= "\u9fff" or c in mod._QUIP_PUNCT) for c in cleaned), (line, cleaned)
+        bad = [c for c in cleaned
+               if not (c.isascii() or "\u4e00" <= c <= "\u9fff" or c in mod._QUIP_PUNCT)]
+        assert not bad, (line, cleaned, bad)

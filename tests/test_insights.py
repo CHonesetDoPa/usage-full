@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 import pytest
@@ -19,7 +19,7 @@ TZ = timezone(timedelta(hours=8))
 
 
 def _now(offset_sec: float = 0) -> float:
-    return datetime.now(timezone.utc).timestamp() + offset_sec
+    return datetime.now(UTC).timestamp() + offset_sec
 
 
 def _mk_home(tmp_path: Path) -> Path:
@@ -77,7 +77,9 @@ def _mk_home(tmp_path: Path) -> Path:
     for i in range(4):
         con.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s1','user','hi',?)", (t + i,))
     for i in range(3):
-        con.execute("INSERT INTO messages (session_id, role, tool_name, content, timestamp) VALUES ('s1','tool','terminal','x',?)", (t + i,))
+        con.execute("INSERT INTO messages "
+                    "(session_id, role, tool_name, content, timestamp) "
+                    "VALUES ('s1','tool','terminal','x',?)", (t + i,))
     con.commit()
     con.close()
     return home

@@ -4,7 +4,6 @@
 仓库里只有默认值 —— 所以 `git pull` 不会覆盖个人配置，个人配置也不会污染公开仓。
 """
 import json
-import os
 import sys
 from pathlib import Path
 

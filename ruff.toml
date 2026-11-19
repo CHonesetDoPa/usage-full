@@ -15,5 +15,5 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
-# 测试里 assert 是主要工作方式，不做「断言里的常量比较」之类的挑刺
-"tests/*" = ["B011"]
+# 测试里 assert 是主要工作方式；E402 是因为要先改 sys.path 再 import 被测模块
+"tests/*" = ["B011", "E402"]

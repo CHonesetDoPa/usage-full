@@ -183,7 +183,7 @@ calls = []
 
 def _fake_handle(raw, target=None, live_block=""):
     calls.append((raw, target, live_block))
-    return None
+    return
 
 
 mod._handle = _fake_handle
@@ -301,7 +301,7 @@ else:
     for _line in _proc.stdout.strip().splitlines():
         _k, _, _v = _line.partition(":")
         check(f"真实顺序 · {_k.strip()}", _v.strip() == "True", _line)
-    _noise = [l for l in _proc.stderr.splitlines() if "conflicts with a built-in" in l]
+    _noise = [ln for ln in _proc.stderr.splitlines() if "conflicts with a built-in" in ln]
     check("真实顺序 · 无判重冲突告警", not _noise, _noise)
 
 print()
