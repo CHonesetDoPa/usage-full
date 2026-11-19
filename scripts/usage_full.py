@@ -2872,7 +2872,9 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str) -> str:
            anchor="lm")
 
     # ── KPI 通栏 ───────────────────────────────────────────────────────────
-    kpi_y, kpi_h = 232, 190
+    # kpi_y 接在结论条底部再留一个 GAP：原来写死 232（条底才 226，只隔 6px），
+    # 跟下面几排卡之间 24px 的间距对不上（2026-11-20 报的「纵向间距不统一」）
+    kpi_y, kpi_h = 226 + GAP, 190
     # 同 tall：非缓存紧挨总 tokens，读 / 写随后；长数值自动降字号
     billed = io_billed(a)
     kpis = [
