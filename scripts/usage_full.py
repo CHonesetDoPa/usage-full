@@ -866,6 +866,36 @@ def tool_rows(split: dict, per: int) -> list[tuple]:
     return out
 
 
+def tool_panes(split_rows, nprof: int, tools) -> list[tuple]:
+    """工具卡分栏（CH 2026-11-20 定）：单 profile 通铺一栏；恰好 2 个 profile 各一栏；
+    超过 2 个只留 default 一栏 + 其余 profile 合并成「其他 profile」一栏。
+
+    空 profile 不占栏——当天没有 sub 就不画那栏；只有一栏时也不画 profile 段头（通铺老样式）。
+    """
+    rows = [(lbl, tc, ts) for lbl, tc, ts in (split_rows or []) if ts]
+    if not rows:
+        if not tools:
+            return []
+        return [(None, sum(x[2] for x in tools) or 1, list(tools))]
+    if len(rows) == 1 or nprof <= 1:
+        return [(None, rows[0][1] or 1, rows[0][2])]
+    main = [r for r in rows if r[0] == "default"] or [rows[0]]
+    rest = [r for r in rows if r[0] != main[0][0]]
+    if len(rows) == 2:
+        return [(main[0][0], main[0][1] or 1, main[0][2]),
+                (rest[0][0], rest[0][1] or 1, rest[0][2])]
+    agg: dict[str, list[int]] = {}
+    for _lbl, _tc, ts in rest:
+        for name, cnt, chars in ts:
+            a = agg.setdefault(str(name), [0, 0])
+            a[0] += cnt
+            a[1] += chars
+    merged = [(n, c, ch) for n, (c, ch) in agg.items()]
+    mc = sum(x[2] for x in merged) or 1
+    return [(main[0][0], main[0][1] or 1, main[0][2]),
+            ("其他 profile", mc, merge_small_tools(merged, mc))]
+
+
 def session_stats(rows, meta, raw=None) -> dict:
     sessions = by_session(rows)
     # enrich titles
@@ -2147,7 +2177,17 @@ def render_image(rows, all_rows, args, path: str) -> str:
     # 双栏后卡高按每栏行数算（左栏行多一行），页面随之收紧
     row2_h = max(260, 196 + 75 * max(1, len(sources)))  # 行距 75：与 Top5 / 工具卡同节奏，底部留足脚注
     y3 = y2 + row2_h + 26
-    tool_h = (130 + sum((56 if _nprof > 1 else 0) + 75 * len(ts) for _l, _c, ts in split_rows)) if split_rows else 196 + 75 * len(tools)
+    # 工具卡高度必须和绘制同源。2026-11-20 修：11-18 给工具卡补进度条时把
+    # profile 段头步进从 56 改成 82（多画了副行 + 条子），卡高公式没跟着改，
+    # 于是两个 profile 时最后一行连同条子甩到卡外 28px（日报第一次暴露）。
+    # 同日第二版（CH 定）：多 profile 不再上下堆叠，改成每 profile 一栏并排，
+    # 卡高按「最高的那一栏」算——堆叠会把卡拉到 975px，分栏只要 593px。
+    _tool_top, _tool_hdr, _tool_row, _tool_pad, _tool_gap = 112, 82, 75, 24, 26
+    _tool_panes = tool_panes(split_rows, _nprof, tools)
+    _tool_rows_max = max((len(ts) for _l, _c, ts in _tool_panes), default=0)
+    _tool_head = any(_l is not None for _l, _c, _ts in _tool_panes)
+    tool_h = (_tool_top + (_tool_hdr if _tool_head else 0)
+              + _tool_row * _tool_rows_max + _tool_pad)
     lower_h = max(126 + 75 * len(tops) + 22, tool_h)
     y4 = y3 + lower_h + 26
     model_h = 196 + 75 * max(1, len(models))
@@ -2336,33 +2376,30 @@ def render_image(rows, all_rows, args, path: str) -> str:
         rtext(f"命中 {hit(s['cache'], s['input']):.0f}%", x1 + colw - 38, _my, f_small, DIM)
 
     card(x2, y3, colw, lower_h, "工具结果体量", "messages 字符数 ≈tok")
-    yy = y3 + 112
     _tool_all = sum(c for _l, c, _ts in split_rows) or 1
     _tcharmax = max([_ch for _l, _c0, _ts in split_rows for _n, _c, _ch in _ts] or [1]) or 1
-    if split_rows:
-        for lbl, tchars, ts in split_rows:
-            if _nprof > 1:
-                d.text((x2 + 38, yy), fit(lbl, f_label, 260), font=f_label, fill=BLUE)
-                rtext(fmt(tchars), x2 + colw - 38, yy, f_label, AMBER)
-                d.text((x2 + 38, yy + 34), f"{pct(tchars, _tool_all)} · 该 profile 全部工具", font=f_small, fill=DIM)
-                bar(x2 + 38, yy + 62, colw - 76, 7, sqrt_share(tchars, _tcharmax), BLUE)
-                yy += 82
-            for name, cnt, chars in ts:
-                d.text((x2 + 38, yy), fit(str(name), f_label, colw - 38 - 260), font=f_label, fill=INK)
-                rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
-                rtext(f"{fmt(cnt)} 条 · ≈{ktok(tool_tok(chars))} tok", x2 + 300, yy + 34, f_small, DIM)
-                rtext(f"占 {pct(chars, tchars)}", x2 + colw - 38, yy + 34, f_small, DIM)
-                bar(x2 + 38, yy + 62, colw - 76, 7, sqrt_share(chars, _tcharmax), BLUE)
-                yy += 75
-    else:
-        tchars = sum(x[2] for x in tools) or 1
-        for name, cnt, chars in tools:
-            d.text((x2 + 38, yy), fit(name, f_label, colw - 38 - 260), font=f_label, fill=INK)
-            rtext(fmt(chars), x2 + colw - 38, yy, f_label, AMBER)
-            rtext(f"{fmt(cnt)} 条 · ≈{ktok(tool_tok(chars))} tok", x2 + 300, yy + 34, f_small, DIM)
-            rtext(f"占 {pct(chars, tchars)}", x2 + colw - 38, yy + 34, f_small, DIM)
-            bar(x2 + 38, yy + 62, colw - 76, 7, sqrt_share(chars, _tcharmax), BLUE)
-            yy += 75
+    # 分栏规则见 tool_panes()：没有第二个 profile 就一栏通铺，>2 个合并成「其他 profile」
+    _nc = max(1, len(_tool_panes))
+    _tcw = (colw - 76 - _tool_gap * (_nc - 1)) // _nc
+    for ci, (lbl, tchars, ts) in enumerate(_tool_panes):
+        cx = x2 + 38 + ci * (_tcw + _tool_gap)
+        yy = y3 + _tool_top
+        _denom = tchars or 1
+        if lbl is not None:
+            d.text((cx, yy), fit(str(lbl), f_label, _tcw - 150), font=f_label, fill=BLUE)
+            rtext(fmt(tchars), cx + _tcw, yy, f_label, AMBER)
+            d.text((cx, yy + 34), fit(f"{pct(tchars, _tool_all)} · 该 profile 全部工具",
+                                      f_small, _tcw), font=f_small, fill=DIM)
+            bar(cx, yy + 62, _tcw, 7, sqrt_share(tchars, _tcharmax), BLUE)
+            yy += _tool_hdr
+        for name, cnt, chars in ts:
+            d.text((cx, yy), fit(str(name), f_label, _tcw - 160), font=f_label, fill=INK)
+            rtext(fmt(chars), cx + _tcw, yy, f_label, AMBER)
+            d.text((cx, yy + 34), fit(f"{fmt(cnt)} 条 · ≈{ktok(tool_tok(chars))} tok",
+                                      f_small, _tcw - 130), font=f_small, fill=DIM)
+            rtext(f"占 {pct(chars, _denom)}", cx + _tcw, yy + 34, f_small, DIM)
+            bar(cx, yy + 62, _tcw, 7, sqrt_share(chars, _tcharmax), BLUE)
+            yy += _tool_row
 
     # ── 模型 / 通道 ────────────────────────────────────────────────────────
     # 模型 / 通道：双栏（<1% 已并入其他，一般 2-3 项），行结构与来源卡一致，

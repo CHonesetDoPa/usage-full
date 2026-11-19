@@ -9,21 +9,28 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
 from PIL import ImageDraw
 
-from test_dimensions import _fixture, _load  # noqa: E402
+from test_dimensions import _fixture, _load, _make_db  # noqa: E402
 
 PAD = 6
 
 
 def _dense_home(tmp_path: Path) -> Path:
-    """在夹具基础上再灌 10 个会话，把「行数多」这种边界逼出来。"""
+    """在夹具基础上再灌 10 个会话，把「行数多」这种边界逼出来。
+
+    工具名要铺开（2026-11-20）：以前每会话只灌 4 条 terminal，工具卡永远只有
+    2 行、被左边 Top 会话卡的高度盖住，于是「卡高公式按旧段头算、条子甩到卡外」
+    这种真实故障照不出来。两个 profile 都要多行工具，才能让工具卡成为最高的那栏。
+    """
     home = _fixture(tmp_path)
     con = sqlite3.connect(home / "state.db")
     base = con.execute("SELECT MIN(first_seen) FROM session_model_usage").fetchone()[0]
+    tools = ("terminal", "read_file", "execute_code", "patch", "skill_view")
     for i in range(10):
         sid = f"s-dense-{i:02d}"
         t0 = base + i * 900
@@ -39,18 +46,42 @@ def _dense_home(tmp_path: Path) -> Path:
             (sid, "telegram", "dm", f"压测会话 {i}：标题故意写得长一点，看看会不会压到右边的数字",
              3 + i, 6, 400 * (i + 1), 60, t0, t0 + 120),
         )
-        for _ in range(4):
+        for k, tn in enumerate(tools):
             con.execute("INSERT INTO messages (session_id, role, tool_name, content, timestamp)"
-                        " VALUES (?,?,?,?,?)", (sid, "tool", "terminal", "z" * 400, t0 + 30))
+                        " VALUES (?,?,?,?,?)", (sid, "tool", tn, "z" * 400, t0 + 30 + k))
+    con.commit()
+    con.close()
+    # sub profile 也要多行工具，否则 sub 组只有 1 行、工具卡矮到被左卡盖住
+    sub = home / "profiles" / "sub" / "state.db"
+    con = sqlite3.connect(sub)
+    for k, tn in enumerate(tools[:4]):
+        con.execute("INSERT INTO messages (session_id, role, tool_name, content, timestamp)"
+                    " VALUES (?,?,?,?,?)", ("s-out-1", "tool", tn, "q" * 300, base + 500 + k))
     con.commit()
     con.close()
     return home
 
 
+def _three_profile_home(tmp_path: Path) -> Path:
+    """多于两个 profile：工具卡只该有 default + 「其他 profile」两栏。"""
+    home = _dense_home(tmp_path)
+    t = time.time() - 100
+    for prof in ("probe", "worker"):
+        _make_db(
+            home / "profiles" / prof / "state.db",
+            [(f"s-{prof}-1", "CMD/C", "main", 6, 500, 40, 300, 0, 12, t, t + 10)],
+            [(f"s-{prof}-1", "tool", tn, "q" * (200 + i * 120), t + i)
+             for i, tn in enumerate(("terminal", "patch", "read_file", "skill_view"))],
+            [(f"s-{prof}-1", "cron", "dm", f"外包 {prof}", 6, 3, 500, 40, t, t + 10)],
+        )
+    return home
+
+
 def _audit(mod, aspect: str, theme: str, out: Path, monkeypatch) -> list[str]:
-    """渲染一次，返回「文字越出卡片 / 文字互相压住」清单。"""
+    """渲染一次，返回「文字越出卡片 / 文字互相压住 / 进度条甩出卡片」清单。"""
     cards: list[tuple] = []
     texts: list[tuple] = []
+    bars: list[tuple] = []
     current = {"card": None}
     real_rect = ImageDraw.ImageDraw.rounded_rectangle
     real_text = ImageDraw.ImageDraw.text
@@ -60,6 +91,8 @@ def _audit(mod, aspect: str, theme: str, out: Path, monkeypatch) -> list[str]:
         if (x1 - x0) > 280 and (y1 - y0) > 90:      # 只统计「卡片」，进度条不算
             cards.append((x0, y0, x1, y1))
             current["card"] = (x0, y0, x1, y1)
+        elif (y1 - y0) <= 12 and (x1 - x0) >= 100:  # 进度条（轨道 + 填充都算）
+            bars.append((float(x0), float(y0), float(x1), float(y1)))
         return real_rect(self, xy, radius, **kw)
 
     def text(self, xy, message, font=None, **kw):
@@ -119,6 +152,18 @@ def _audit(mod, aspect: str, theme: str, out: Path, monkeypatch) -> list[str]:
         gaps = (box[0] - card[0], card[2] - box[2], card[3] - box[3])
         if min(gaps) < PAD:
             bad.append(f"{msg[:30]!r} 左{gaps[0]:.0f} 右{gaps[1]:.0f} 下{gaps[2]:.0f}")
+    # 4) 进度条也不许甩出卡片：文字还在卡内、条子已经出界同样算「炸了」。
+    #    2026-11-20 工具卡就是这个症状（卡高按旧段头 56 算，实际画 82），
+    #    而且条子整条掉到卡下方，所以判据要含「顶在卡内、底越卡底」和
+    #    「整条落在卡底下方 30px 内」两种。
+    for bx0, by0, bx1, by1 in bars:
+        for c in cards:
+            if not (c[0] - 4 <= bx0 and bx1 <= c[2] + 4):
+                continue
+            if by0 <= c[3] + 30 and by1 >= c[3] - PAD:
+                bad.append(f"进度条甩出卡片：底 {by1:.0f} vs 卡底 {c[3]:.0f}"
+                           f"（x {bx0:.0f}–{bx1:.0f}）")
+                break
     return bad
 
 
@@ -128,3 +173,10 @@ def test_no_text_escapes_its_card(tmp_path, monkeypatch, aspect, theme):
     mod = _load(_dense_home(tmp_path))
     bad = _audit(mod, aspect, theme, tmp_path / f"audit-{aspect}-{theme}.png", monkeypatch)
     assert not bad, f"{aspect}/{theme} 有 {len(bad)} 处版面问题：\n" + "\n".join(bad[:10])
+
+
+def test_three_profiles_still_two_panes(tmp_path, monkeypatch):
+    """三个 profile 时工具卡合并成 default + 「其他 profile」两栏，版面同样不许出格。"""
+    mod = _load(_three_profile_home(tmp_path))
+    bad = _audit(mod, "tall", "dark", tmp_path / "3p.png", monkeypatch)
+    assert not bad, f"3 profile 有 {len(bad)} 处版面问题：\n" + "\n".join(bad[:10])
