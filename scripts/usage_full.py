@@ -1378,7 +1378,7 @@ def prompt_stats(lo: float, hi: float, profile=None) -> dict | None:
     return out
 
 
-def efficiency_stats(day, roles=None, all_rows=None) -> dict:
+def efficiency_stats(day, roles=None) -> dict:
     """单位产出：同样一份 tokens，摊到「每轮对话 / 每小时 / 每次工具调用」是多少。
 
     总量只说明「花了多少」，回答不了「贵在聊得多还是每次都重」。轮次取 messages 里
@@ -1407,7 +1407,7 @@ def efficiency_stats(day, roles=None, all_rows=None) -> dict:
     }
 
 
-def health_stats(day, raw=None, lo: float = 0.0, hi: float = float("inf"),
+def health_stats(day, raw=None, lo: float = 0.0, hi: float = float("inf"),  # noqa: ARG001 - hi 为位置契约保留
                  profile=None) -> dict:
     """上下文健康度：上下文分位、压缩次数与花费、rewind、超长会话占比。
 
@@ -2101,7 +2101,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
 
     f_title, f_section = font(60, True), font(36, True)
     f_label, f_body, f_small = font(26), font(29), font(22)
-    f_value, f_kpi = font(33, True), font(49, True)
+    f_value = font(33, True)
     now = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M ") + tz_text()
 
     def compact(n):
@@ -2203,7 +2203,6 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
                                     key=lambda kv: -io(agg(kv[1]))),
                              lambda rs: io(agg(rs)), total, cap=6)
     tops = top_sessions(day, meta_all, limit=min(args.limit, 5))
-    src_tot = by_source(day, meta_all)
     # PNG 里 <1% 的组并进「其他」（2026-11-19 CC）；文本与 dashboard 仍是全量
     sources = merge_under_one_pct(by_source_task(day, meta_all, top=8), io(agg(day)))
     stats = session_stats(day, meta_all, raw=raw_in_window(_raw_all, lo, hi))
@@ -2279,8 +2278,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     _dm = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     _ins_lines = wrap_segs(lambda t: _dm.textlength(t, font=f_body), _ins_segs, W - 2 * M - 100)
     _ins_h = 34 + 40 * len(_ins_lines)
-    tools, roles = _tools_png, _roles_png
-    tools = tools[:5]
+    tools = _tools_png[:5]
 
     colw = (W - 2 * M - GAP) // 2
     x1, x2 = M, M + colw + GAP
@@ -2755,7 +2753,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
 ASPECTS = {"tall": None, "16:9": 1440, "16:10": 1600}
 
 
-def _render_wide(rows, all_rows, args, path: str, day, label: str, raw_rows=None) -> str:
+def _render_wide(_rows, all_rows, args, path: str, day, label: str, raw_rows=None) -> str:
     """宽屏版：宽度 2560，高度锁死（16:9 → 1440，16:10 → 1600）。"""
     _raw_all = raw_rows if raw_rows is not None else RAW_ROWS
     from PIL import Image, ImageDraw, ImageFont
@@ -2787,7 +2785,6 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str, raw_rows=None
     px = lambda base: max(10, round(base * S))
     f_title, f_section = font(px(42), True), font(px(25), True)
     f_label, f_body, f_small = font(px(18)), font(px(20)), font(px(15))
-    f_value, f_kpi = font(px(23), True), font(px(34), True)
     f_row = font(px(17))
     now = datetime.now(GMT8).strftime("%H:%M")
 
@@ -2800,10 +2797,8 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str, raw_rows=None
         return f"{int(n):,}"
 
     a, total, lifetime = agg(day), io(agg(day)), agg(all_rows)
-    by_task = group(day, lambda r: r[7])
     meta_all = load_session_meta(profile=getattr(args, "profile", None))
     tops = top_sessions(day, meta_all, limit=min(args.limit, 4))
-    src_tot = by_source(day, meta_all)
     sources = merge_under_one_pct(by_source_task(day, meta_all, top=4), io(agg(day)))
     # 同 tall：先按占比分类再合并，cap 只限制 ≥1% 的行数（旧写法 [:5] 会丢尾巴）
     models = group_with_rest(sorted(group(day, lambda r: r[9]).items(),
@@ -3076,7 +3071,6 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str, raw_rows=None
     w_life = inner - w_src - GAP
     sx = M
     card(sx, b3_y, w_src, b3_h, "按来源 × 类别", "谁在点火")
-    smax = max([tk for _s, _c, tk in sources], default=1) or 1
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = int(b3_y + 96 + i * 34)
         d.text((sx + 30, yy), fit(src_name, f_row, 260), font=f_row, fill=INK)
@@ -3086,7 +3080,6 @@ def _render_wide(rows, all_rows, args, path: str, day, label: str, raw_rows=None
 
     lx = sx + w_src + GAP
     card(lx, b3_y, w_life, b3_h, "累计至今", "全部记账窗口")
-    lw = (w_life - 60) // 4
     def _life_num(n) -> str:
         """大数字收成 4.6B / 242M，六宫格才不会因为位数不同显得参差。"""
         return compact(n) if n >= 1_000_000 else fmt(n)
