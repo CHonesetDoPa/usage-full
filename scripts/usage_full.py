@@ -2242,14 +2242,17 @@ def render_image(rows, all_rows, args, path: str) -> str:
 
     # ── 按类别 / 按来源 ────────────────────────────────────────────────────
     # 按类别已并入来源 × 类别（2026-11-19 CC：来源 × 类别更细，不必再单列类别）
+    # 卡内并排：左 = 来源×类别列表（条 √），右 = 来源 × 24 小时热力（每行按自身峰值归一）
+    _list_w = 1080
+    _hx = M + _list_w + 150
     card(M, y2, W - 2 * M, row2_h, "按来源 × 类别",
-         f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 条长 √ 刻度 · 占全天")
+         f"{len(src_tot)} 种触发方式 · {len(sources)} 组 · 条长 √ 刻度 · 占全天；右侧 = 各来源 24 小时分布（按自身峰值归一）")
     smax = max((tk for _s, _c, tk in sources), default=0) or 1
-    _srcw = W - 2 * M - 76
+    _srcw = _list_w - 76
     for i, (src_name, calls, tk) in enumerate(sources):
         yy = y2 + 114 + i * 75
-        d.text((M + 38, yy), fit(str(src_name), f_label, _srcw - 420), font=f_label, fill=INK)
-        rtext(fmt(tk), M + _srcw + 0, yy, f_label, AMBER)
+        d.text((M + 38, yy), fit(str(src_name), f_label, _srcw - 380), font=f_label, fill=INK)
+        rtext(fmt(tk), M + _list_w - 38, yy, f_label, AMBER)
         d.text((M + 38, yy + 34), f"占 {pct(tk, total)}", font=f_small, fill=DIM)
         rtext(f"{fmt(calls)} 次", M + 250, yy + 34, f_small, DIM)
         bar(M + 38, yy + 64, _srcw, 7, sqrt_share(tk, smax), BLUE)
@@ -2257,6 +2260,40 @@ def render_image(rows, all_rows, args, path: str) -> str:
     d.text((M + 38, y2 + row2_h - 62),
            fit(f"最大来源占 {share(max((tk for _s, _c, tk in src_tot), default=0), _stk):.0f}%",
                f_small, _srcw), font=f_small, fill=DIM)
+
+    # 右：来源 × 小时热力
+    _hmeta = load_session_meta(profile=getattr(args, "profile", None))
+    _src_hour = {}
+    for r in day:
+        prof = r[11] if len(r) > 11 else "default"
+        m = _hmeta.get((prof, r[8]))
+        _src = (m.get("source") if isinstance(m, dict) else None) or "unknown"
+        _hh = datetime.fromtimestamp(r[0], timezone.utc).astimezone(GMT8).hour
+        _slot = _src_hour.setdefault(str(_src), {})
+        _slot[_hh] = _slot.get(_hh, 0) + (r[2] or 0) + (r[3] or 0) + (r[4] or 0)
+    _heat = sorted(_src_hour.items(), key=lambda kv: -sum(kv[1].values()))[:6]
+    _hcell = (W - M - 38 - _hx) / 24
+    _hy2 = y2 + 168
+    _hch = 26
+    for _c in range(24):
+        if _c % 4 == 0:
+            d.text((int(_hx + _c * _hcell), _hy2 - 26), f"{_c:02d}", font=f_small, fill=DIM)
+    for _i, (_src, _slot) in enumerate(_heat):
+        _yy = _hy2 + _i * (_hch + 8)
+        d.text((_hx - 14, _yy + 2), fit(str(_src), f_small, 150), font=f_small, fill=INK,
+               anchor="ra")
+        _rowmax = max(_slot.values()) or 1
+        for _c in range(24):
+            _v = _slot.get(_c, 0)
+            _x0 = int(_hx + _c * _hcell)
+            _box = (_x0 + 1, _yy, _x0 + int(_hcell) - 1, _yy + _hch)
+            if not _v:
+                d.rounded_rectangle(_box, 3, fill=TH["track"])
+                continue
+            _fr = (_v / _rowmax) ** 0.5
+            # 蓝色系单色渐变：暗 (34,58,92) → 亮 (150,200,255)，和月历同一套语言
+            _col = (int(34 + 116 * _fr), int(58 + 142 * _fr), int(92 + 163 * _fr))
+            d.rounded_rectangle(_box, 3, fill=_col)
 
     # ── 最烧的会话 / 工具体量按 profile ────────────────────────────────────
     card(x1, y3, colw, lower_h, f"最烧的会话 Top {len(tops)}", "标题取自 sessions.title · 占全天")
