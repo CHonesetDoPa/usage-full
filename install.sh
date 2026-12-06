@@ -41,7 +41,13 @@ say() { [ "$JSON" -eq 1 ] || printf '%s\n' "$*"; }
 jesc() { printf '%s' "$1" | tr -d '\\' | sed 's/"/\\"/g'; }
 
 PY=""
-for cand in python3 "$HERMES_HOME/../venvs/pillow/bin/python3" /usr/bin/python3; do
+# 候选解释器：优先用 Hermes 自己的 venv，再退到 PATH，最后系统 python3。
+# 注意 `$HERMES_HOME/../venvs` 在容器里是 `/opt/venvs`（不存在），pillow venv 实际在
+# `$HERMES_HOME/venvs` 下 —— 两个都试，别写死一个。
+for cand in "${USAGE_FULL_PYTHON:-}" python3 \
+            "$HERMES_HOME/venvs/pillow/bin/python3" \
+            "$HERMES_HOME/../venvs/pillow/bin/python3" /usr/bin/python3; do
+  [ -n "$cand" ] || continue
   if command -v "$cand" >/dev/null 2>&1; then PY=$(command -v "$cand"); break; fi
 done
 
@@ -116,10 +122,32 @@ install_copy() {
     | ( cd "$DEST" && tar -xf - )
 }
 
+# `readlink -f` 是 GNU 扩展，BSD/macOS 不支持（会直接报错并让下面的比较永远假）。
+# 用一层兜底：没有 -f 就用 cd+pwd 解析。
+resolve_link() {
+  readlink -f "$1" 2>/dev/null || ( cd "$1" 2>/dev/null && pwd -P )
+}
+
 UPDATED=0
 if [ -e "$DEST" ] || [ -L "$DEST" ]; then
-  if [ "$MODE" = link ] && [ -L "$DEST" ] && [ "$(readlink -f "$DEST")" = "$REPO_DIR" ]; then
-    say "  = 已经是指向本仓的软链，跳过"; UPDATED=1
+  if [ -L "$DEST" ]; then
+    _target=$(resolve_link "$DEST")
+    # 软链本身就要求「指向本仓」或「--force」，否则继续走会写进链接目标 ——
+    # 而 install_copy 的第一句是 `find "$DEST" ... -exec rm -rf`，对软链来说
+    # 删的就是**仓库自己**（2026-12-07 实测：link 装完再 --copy，仓库被清空）。
+    if [ "$_target" = "$REPO_DIR" ] && [ "$MODE" = link ]; then
+      say "  = 已经是指向本仓的软链，跳过"; UPDATED=1
+    elif [ "$_target" = "$REPO_DIR" ]; then
+      say "  ! $DEST 是指向本仓的软链；先删掉它再走 --copy（不会替你删）"
+      [ "$JSON" -eq 1 ] && printf '{"ok":false,"needs_force":true,"dest":"%s"}\n' "$(jesc "$DEST")"
+      exit 3
+    elif [ "$FORCE" -eq 1 ]; then
+      rm -f "$DEST"; say "  - 已按 --force 移除旧的软链 $DEST"
+    else
+      say "  ! $DEST 已是指向别处的软链（$_target）。加 --force 覆盖，或换 --dest"
+      [ "$JSON" -eq 1 ] && printf '{"ok":false,"needs_force":true,"dest":"%s"}\n' "$(jesc "$DEST")"
+      exit 3
+    fi
   elif [ "$DEST" -ef "$REPO_DIR" ]; then
     say "  = 目标就是本仓，跳过"; UPDATED=1
   elif [ "$MODE" = copy ] && is_ours "$DEST"; then
@@ -146,7 +174,10 @@ say "== 冒烟测试 =="
 SMOKE_OK=0
 if [ -n "$PY" ] && [ -f "$HERMES_HOME/state.db" ]; then
   if out=$(HERMES_HOME="$HERMES_HOME" "$PY" "$DEST/scripts/usage_full.py" --days 1 --limit 3 2>&1); then
-    if printf '%s' "$out" | grep -q "总计"; then
+    # 两种正常形态：有数据出「总计」，空库出「记账表为空」。以前只认前者，
+    # 于是刚装好、还没跑过几轮的机器会被判成安装失败（rc=1）—— 装对了却报错，
+    # 比不报更糟。真正的失败是脚本非零退出，那个分支在下面。
+    if printf '%s' "$out" | grep -q "总计\|记账表为空"; then
       SMOKE_OK=1; say "  ✓ 报表脚本可执行（$(printf '%s' "$out" | head -1)）"
     else
       say "  ? 脚本跑通了但输出不像报表：$(printf '%s' "$out" | head -2)"

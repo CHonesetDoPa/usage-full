@@ -117,9 +117,11 @@ def main() -> None:
         return
     rows, raw = prepare_rows(raw, profile=args.profile, mode=attrib_mode(args))
     if args.image is not None:
+        # 两条出图路径都要清：以前只清显式给路径的那条，而 cron / `/usagedetails`
+        # 走的正是下面这条「自动命名」分支，于是缓存只涨不删（实测 43 个 30 MB，
+        # 涨过 keep 也不回收）。prune 自己按目录节流，重复调用很便宜。
         if args.image:
             path = args.image
-            prune_png_cache(os.path.dirname(os.path.abspath(path)))
         else:
             lo, hi, label = window(args)
             if args.all:
@@ -131,6 +133,7 @@ def main() -> None:
             else:
                 slug = datetime.now(uf_data.GMT8).strftime("%Y-%m-%d")
             path = os.path.join(HERE, "cache", "usage", f"usage-{slug}-{datetime.now(uf_data.GMT8):%H%M%S}.png")
+        prune_png_cache(os.path.dirname(os.path.abspath(path)))
         print(render_image(rows, rows, args, path, raw_rows=raw))
         return
     print(render_plain(rows, rows, args, raw_rows=raw))

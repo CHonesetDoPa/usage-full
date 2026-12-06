@@ -421,11 +421,18 @@ def _upload_log(line: str) -> None:
 
     为什么落盘：no_agent cron 只在脚本失败时才带 stderr，成功时把 stderr 丢掉 —— 2026-11-24
     那次「sendPhoto 失败，回落 sendDocument」的原文就这样没了，只能靠 sha256 反推通道。
+
+    轮转保留 ``.log.1`` 和 ``.log.2`` 两代（2026-12-07）：以前只有一代，下一次超限就把上一代
+    覆盖掉，一轮连着失败两次就什么都查不到了。多留一代的成本是 128 KB。
     """
     try:
         UPLOAD_LOG.parent.mkdir(parents=True, exist_ok=True)
         if UPLOAD_LOG.is_file() and UPLOAD_LOG.stat().st_size > 128 * 1024:
-            UPLOAD_LOG.replace(UPLOAD_LOG.with_suffix(".log.1"))
+            for gen in (2, 1):                   # 从老到新搬，别让 .log.2 覆盖 .log.1
+                src = UPLOAD_LOG if gen == 1 else UPLOAD_LOG.with_suffix(f".log.{gen - 1}")
+                dst = UPLOAD_LOG.with_suffix(f".log.{gen}")
+                if src.is_file():
+                    src.replace(dst)
         stamp = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M:%S")
         with open(UPLOAD_LOG, "a", encoding="utf-8") as f:
             f.write(f"{stamp} {line}\n")

@@ -308,6 +308,11 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
                       single_day=len({g8date(r[0]) for r in day}) <= 1)
     if _an_ins["flag"]:
         _ins_segs.append(f"⚠ 今日是近 {_an_ins['days']} 天 p90 的 {_an_ins['ratio']:.1f} 倍")
+    # background_review 只在面板有整块，PNG 里给一句就够：它是「靠热缓存回放整段对话」
+    # 的乘数型花费，占比过线时抬 skills.creation_nudge_interval 立刻见效。
+    if _rv_ins["calls"] and _rv_ins["share"] >= 8:
+        _ins_segs.append(f"⚠ 背景复盘占 {_rv_ins['share']:.1f}%"
+                         f"（{_rv_ins['calls']} 次 · 均 {compact(int(_rv_ins['per_call']))} tok）")
 
     # 效率与健康：常驻 prompt / 单位产出 / 上下文健康（2026-11-18 换掉「浪费与异常」）
     _tools_png, _roles_png = load_messages(lo_m, hi_m, profile=getattr(args, "profile", None))
