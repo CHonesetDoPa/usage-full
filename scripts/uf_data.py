@@ -142,14 +142,11 @@ def tz_text() -> str:
     return f"UTC{sign}{hh:02d}:{mm:02d}" if mm else f"UTC{sign}{hh}"
 
 
-# HERMES_HOME → 脚本所在目录的上一级（旧装法：$HERMES_HOME/scripts/）→ ~/.hermes
+# HERMES_HOME → ~/.hermes
 def _resolve_home() -> str:
     env = os.environ.get("HERMES_HOME")
     if env and os.path.exists(os.path.join(env, "state.db")):
         return env
-    guess = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if os.path.exists(os.path.join(guess, "state.db")):
-        return guess
     return env or os.path.expanduser("~/.hermes")
 
 
@@ -176,7 +173,6 @@ RAW_ROWS: list | None = None
 #   1. USAGE_DETAILS_LOCAL 指向的文件
 #   2. $HERMES_HOME/usage-full.local.json
 #   3. <插件目录>/local/config.json
-#
 # 字段全部可选，缺哪个用哪个的默认；未知字段忽略（不报错，方便跨版本共用一个文件）。
 
 _LOCAL_NAME = "usage-full.local.json"
@@ -191,8 +187,8 @@ def _local_candidates() -> list:
         os.path.expanduser(env) if env else "",
         os.path.join(HERE, _LOCAL_NAME),
         os.path.join(plugin_dir, "local", "config.json"),
-        # 副本装法（$HERMES_HOME/scripts/usage_full.py）下 plugin_dir 退化成本身，
-        # 找不到插件目录里的配置；补一条固定位置，免得副本跑出来的标题是默认值
+        # 固定位置兜底：插件在 $HERMES_HOME/plugins/usage-full 时这条与上面等价，
+        # 换个 plugins_dir 或从外部目录跑脚本时仍能找到同一份配置。
         os.path.join(home, "plugins", "usage-full", "local", "config.json"),
     ]
 

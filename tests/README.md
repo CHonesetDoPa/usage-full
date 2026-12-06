@@ -7,8 +7,8 @@ pip install pytest pillow
 python -m pytest tests -q
 ```
 
-测试自己找后端脚本：先看本仓 `scripts/usage_full.py`，找不到才回落
-`$HERMES_HOME/scripts/usage_full.py`（旧装法）。所以 clone 下来直接跑就行。
+测试用后端脚本就是本仓 `scripts/usage_full.py`（唯一一份，随插件目录走）；
+插件目录不完整时用例直接 fail，不会退回 `$HERMES_HOME/scripts/` —— 那套副本装法已退役。
 
 ## 各文件钉住什么
 
@@ -31,7 +31,7 @@ python -m pytest tests -q
 | `test_tool_panes.py` | 工具卡分栏规则：单 profile 通铺 / 2 个各一栏 / 超 2 个合「其他 profile」 |
 | `test_trend_window.py` | 近 7 天趋势的末日 = 窗口最后一天（PNG 与纯文本同口径） |
 | `test_local_config.py` | 本地个性化层：标题/副标题/落款/短句池/默认版式，坏 JSON 只警告 |
-| `test_cache_and_sync.py` | 缓存清理，以及「旧装法副本不许和仓库正本漂移」 |
+| `test_cache_and_sync.py` | 缓存清理，以及「`$HERMES_HOME/scripts/` 副本必须不存在」（退役锁） |
 | `test_quip.py` | 页脚短句池的 emoji 清洗（默认打仓库自带示例池） |
 | `test_timezone.py` | 时区链路：`--tz` 四出口联动、跟随本机时区、回退 `Asia/Shanghai` |
 | `test_upload_resilience.py` | 投递韧性：域名失败兜底字面量 IP、读超时不重试、回落只补发没发出的页 |

@@ -86,15 +86,13 @@ def _resolve_script() -> Path:
 
     1. ``USAGE_FULL_SCRIPT``（显式覆盖）
     2. 插件自带的 ``scripts/usage_full.py`` —— 正本随仓走，测试测的就是它
-    3. ``$HERMES_HOME/scripts/usage_full.py`` —— 只兼容旧装法（那份可能与仓库副本不一致）
+
+    装法只有 ``hermes plugins install <url>`` 一种；``$HERMES_HOME/scripts/`` 那份副本
+    装法已退役（副本与正本长期漂移，且全机零调用方），不再作为回落候选。
     """
     env = os.environ.get("USAGE_FULL_SCRIPT")
     if env:
         return Path(os.path.expanduser(env))
-    for cand in (PLUGIN_DIR / "scripts" / "usage_full.py",
-                 HERMES_HOME / "scripts" / "usage_full.py"):
-        if cand.is_file():
-            return cand
     return PLUGIN_DIR / "scripts" / "usage_full.py"
 
 
@@ -212,8 +210,8 @@ def _run_report(extra_args: list, live_block: str = "") -> str:
         return f"usagedetails: 缺少后端脚本 {SCRIPT}"
     env = dict(os.environ)
     env["HERMES_HOME"] = str(HERMES_HOME)
-    # 本地个性化配置只在插件目录里时（脚本装在 $HERMES_HOME/scripts 的旧装法），
-    # 显式告诉脚本去哪找；脚本自己也会顺手找 $HERMES_HOME/usage-full.local.json。
+    # 本地个性化配置在插件目录里时显式告诉脚本去哪找；
+    # 脚本自己也会顺手找 $HERMES_HOME/usage-full.local.json。
     local_cfg = PLUGIN_DIR / "local" / "config.json"
     if local_cfg.is_file() and not env.get("USAGE_DETAILS_LOCAL"):
         env["USAGE_DETAILS_LOCAL"] = str(local_cfg)

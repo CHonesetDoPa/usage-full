@@ -17,33 +17,40 @@
 
 ## 安装
 
-一条命令（体检 + 安装 + 冒烟，非交互、可重复执行）：
+**装法只有一种** —— 用 Hermes 自己的插件安装器：
 
 ```bash
-git clone <仓库地址> usage-full && cd usage-full
-./install.sh
+hermes plugins install https://git.nekoc.cc/BittyHemmy/usage-full.git
 ```
 
-`install.sh` 会检查 Python ≥3.10、Pillow、CJK 字体和 `$HERMES_HOME/state.db`，软链到
-`$HERMES_HOME/plugins/usage-full`，然后跑一次报表脚本做冒烟。
+它自己 `git clone --depth 1` 到 `$HERMES_HOME/plugins/usage-full`、扫描插件清单、把这个检收进
+`.install-metadata.json`。**装完就有 `hermes plugins update usage-full`**（走 `git pull`，
+`local/` 保留）。
 
-| 用法 | 作用 |
+装完做两件事：
+
+```bash
+# 1. 体检（纯读：不建目录、不联网、不写文件）
+$HERMES_HOME/plugins/usage-full/install.sh --check --json
+
+# 2. 重启 Hermes 网关，然后私聊机器人发 /usagedetails 验证
+```
+
+如果目录已经存在但**不是**官方装的（例如自己 `git clone` 过来的），跑一次
+`hermes plugins adopt usage-full` 把它收编——之后就是受管的 git 装法。
+
+| 命令 | 作用 |
 | --- | --- |
-| `./install.sh` | 软链安装（跟随 git 更新） |
-| `./install.sh --copy` | 拷贝安装；再次运行会原地更新并保留 `local/` |
-| `./install.sh --check` | 只体检，不改文件 |
-| `./install.sh --json` | 单行 JSON 输出，给 agent / CI 用（退出码即结论） |
-| `./install.sh --dest DIR` | 换安装位置 |
-| `./install.sh --with-deps` | 顺手 `pip install pillow` |
+| `hermes plugins install <仓库地址>` | 安装（首次） |
+| `hermes plugins update usage-full` | 升级（`git pull`，保留 `local/`） |
+| `hermes plugins adopt usage-full` | 把已存在的自建 clone 收编进 provenance |
+| `install.sh --check --json` | 只体检，不改文件 |
+| `install.sh --fetch-assets` | 预拉 CJK 字体 + Pillow 到 `plugin-data/`（不碰宿主环境） |
+| `install.sh --offline` | 禁止任何网络访问（配合 `--fetch-assets` 时跳过下载） |
 
-不想用脚本就手动来：
-
-```bash
-git clone <仓库地址> usage-full
-ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
-```
-
-`<仓库地址>` 换成你的 Git 服务给出的 clone 地址，GitHub / Gitea / GitLab 都行。
+**`install.sh` 不自带装法**：`--link` / `--copy` / `--dest` / `--force` 已退役并会直接报错。
+软链会被 `hermes plugins install` 硬拒（`already installed outside the catalog`），
+拷贝装法会被 `update` 覆盖——留着只会制造第二套会漂的装法。
 
 重启网关（或让插件热重载生效）后，私聊机器人发 `/usagedetails` 即可。
 
@@ -54,8 +61,10 @@ ln -s "$PWD/usage-full" "${HERMES_HOME:-$HOME/.hermes}/plugins/usage-full"
 依赖：
 
 - Python 3.10+
-- 出图需要 **Pillow**（`pip install pillow`）；纯文本模式不需要
-- 中文出图需要一个 CJK 字体（见下方「字体」）
+- 出图需要 **Pillow** 和一个 **CJK 字体** —— **两者缺失时会自动下载**到
+  `$HERMES_HOME/plugin-data/usage-full/`，不用先装任何东西。想提前拉到本地：
+  `./install.sh --fetch-assets`。纯文本模式两样都不需要。
+  只有下载也失败（无网 / 源不可达）时才回落纯文本，并在日志里写明原因。
 
 ## 用法
 
@@ -163,7 +172,7 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `HERMES_HOME` | `~/.hermes` | Hermes 数据目录，脚本从它的 `state.db` 读账 |
-| `USAGE_FULL_SCRIPT` | 插件内 `scripts/usage_full.py` | 报表后端脚本路径（有 `$HERMES_HOME/scripts/` 的旧装法时会回落用那份） |
+| `USAGE_FULL_SCRIPT` | 插件内 `scripts/usage_full.py` | 报表后端脚本路径（显式覆盖；默认就是插件自带的唯一正本） |
 | `USAGE_DETAILS_LIVE_BLOCK` | 空 | 网关插件拼好的「本会话实时」块；脚本是独立进程看不到 agent，只能由插件注入。设了才会拼在报表最前面 |
 | `USAGE_DETAILS_TITLE` | `Hermes Token 用量` | 报表标题 / 图内标题 |
 | `USAGE_DETAILS_FONT` | 自动探测 | 出图字体（TTF/OTF/TTC） |
@@ -227,14 +236,46 @@ cp -r local.example local && $EDITOR local/config.json
 
 查找顺序：`USAGE_DETAILS_LOCAL` → `$HERMES_HOME/usage-full.local.json` → `<插件目录>/local/config.json`。未知字段忽略，坏 JSON 只打一行警告并回落默认；`USAGE_DETAILS_LOCAL=off` 可强制忽略全部本地配置（生成干净示例图时用）。
 
-### 字体
+### 字体与 Pillow：缺了会自己拉
 
-中文图形需要 CJK 字形。脚本按序探测：`$USAGE_DETAILS_FONT` → `$HERMES_HOME/fonts/NotoSansSC.ttf` → 常见系统路径（Noto Sans CJK / 思源 / 文泉驿 / PingFang / DejaVu）。都不在时退回 Pillow 内置字体（只覆盖 ASCII，中文会变方块），此时建议装一个：
+中文图形需要 CJK 字形，出图还需要 Pillow。**这两样都不必预先装**：
+
+1. 先按序探测现有字体：`$USAGE_DETAILS_FONT` → 本地配置 `font` →
+   `$HERMES_HOME/fonts/NotoSansSC.ttf` → 常见系统路径（Noto CJK / 文泉驿 / PingFang）。
+   **探测的是「真有中文字形」，不是「文件存在」** —— DejaVu 在几乎每台 Linux 上都有，
+   但它没有中文字形，拿它渲染只会得到一屏空方块。
+2. 一个都没有才自动下载（两个 OFL 字体源，按序试），落到
+   `$HERMES_HOME/plugin-data/usage-full/fonts/`。
+3. Pillow 缺失时从 PyPI 拉对应解释器/平台的 wheel 解到
+   `$HERMES_HOME/plugin-data/usage-full/pylibs/`，只注入 `sys.path`，
+   **不写宿主的 site-packages、不开 venv、不 sudo**。
+
+**只有下载也失败时**（无网 / 源全挂）才回落纯文本。这种情况下不会输出「中文全是空方块」
+的图 —— 那种图看着像成功了，是最糟的形态。
+
+想提前拉好（离线机器、CI、装完就想看效果）：
+
+```bash
+./install.sh --fetch-assets            # 拉字体 + Pillow
+./install.sh --check --json            # 看 assets / image_ok / fixes
+./install.sh --fetch-assets --offline  # 明确不联网
+```
+
+手动指定字体（不下载）：
+
+```bash
+export USAGE_DETAILS_FONT=/path/to/NotoSansSC.ttf
+# 或在 local/config.json 里写 {"font": "/path/to/..."}
+```
+
+资产是按 **profile** 放的：`sub` 之类的具名 profile 首次出图会自己再下一份（约 15 MB）。
+想彻底清掉：`rm -rf $HERMES_HOME/plugin-data/usage-full/`。
+
+仍然想用系统包管理器装（完全可选）：
 
 ```bash
 sudo apt install fonts-noto-cjk        # Debian/Ubuntu
 brew install --cask font-noto-sans-sc  # macOS
-# 或者把任意 CJK TTF 丢到 $HERMES_HOME/fonts/NotoSansSC.ttf
 ```
 
 ## 报表块 × 出口：哪个块在哪儿能看到
@@ -338,6 +379,7 @@ TTL 存在的原因是面板会轮询：45 秒内同一个 `(窗口, date, limit
 | `scripts/uf_data.py` | 数据层：读库、摊分口径、全部聚合统计（含 `build_report()` / `cache_probe()`）、报表内容常量 |
 | `scripts/uf_text.py` | 纯文本渲染（CLI / TUI 那一份） |
 | `scripts/uf_png.py` | PNG 两版（tall 竖版 / 16:9·16:10 宽版）+ 主题与字体 |
+| `scripts/uf_assets.py` | 出图资产自愈：CJK 字体下载（双源 + cmap 字形校验）+ Pillow wheel 解包，落 `plugin-data/usage-full/` |
 | `scripts/usage_full.py` | 薄壳：`argparse` + `main()`，把三块的公开名字原样导出 |
 | `__init__.py` | 命令注册 / 分发接管 / 图片投递（切图、重试、回落链） |
 | `dashboard/` | 面板后端 `plugin_api.py` + 前端 `dist/`（无构建步骤，直接是产物） |
@@ -397,13 +439,13 @@ TTL 存在的原因是面板会轮询：45 秒内同一个 `(窗口, date, limit
 ## 测试
 
 ```bash
-pip install pytest pillow ruff
+pip install pytest ruff         # 测试与 lint 工具；出图资产（Pillow/字体）不用装，缺了自愈
 ruff check .                    # 期望 All checks passed
-python -m pytest tests -q       # 期望 124 passed / 1 skipped
+python -m pytest tests -q       # 期望 160 passed / 1 skipped
 ```
 
-测试自己找脚本：先看本仓 `scripts/usage_full.py`，找不到才回落 `$HERMES_HOME/scripts/usage_full.py`
-（旧装法）。所以 clone 下来直接跑就行，不需要先装进插件目录。
+测试跑的就是本仓 `scripts/usage_full.py` —— 它是唯一一份，随插件目录走。
+`$HERMES_HOME/scripts/` 那套副本装法已退役，`test_cache_and_sync.py` 反过来锁死它不许再出现。
 
 `tests/test_busy_path.py` 打的是 Hermes 自己的判定函数和忙碌态分发，需要能 import 到 `hermes_cli`：
 

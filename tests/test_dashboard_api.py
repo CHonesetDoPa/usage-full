@@ -43,7 +43,7 @@ def main() -> int:
     api = load(API, "usage_dashboard_api_test")
 
     # 1. same source of truth as the command plugin —— 比的是插件自己解析出来的那个文件，
-    #    不是某个写死的目录（脚本解析顺序改过：插件自带 → $HERMES_HOME/scripts）。
+    #    不是某个写死的目录（两处解析都只剩「插件自带 scripts/」+ USAGE_FULL_SCRIPT 覆盖）。
     plugin = load(PLUGIN / "__init__.py", "usage_plugin_for_api_test")
     check("面板后端读取的脚本 = /usagedetails 的脚本",
           api.SCRIPT.resolve() == plugin.SCRIPT.resolve(),

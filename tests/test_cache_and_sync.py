@@ -1,14 +1,19 @@
-"""缓存清理与「两份脚本不许漂移」的门禁。"""
+"""缓存清理与「副本装法已退役」的门禁。"""
 from __future__ import annotations
 
 import os
 import time
 from pathlib import Path
 
-# 测试会把自己的 HERMES_HOME 换成 tmp 夹具，所以要在这里先把真实值记下来
-REAL_HERMES_HOME = os.environ.get("HERMES_HOME")
+import pytest
 
 from test_dimensions import _fixture, _load  # noqa: E402
+
+# 用例里的 `_load()` 会改写 os.environ["HERMES_HOME"] 且不还原（它只想让脚本读 tmp 库），
+# 所以真实 home 必须在模块导入时先抓下来，运行时再读会被前一个用例污染。
+REAL_HERMES_HOME = os.environ.get("HERMES_HOME") or ""
+
+_RETIRED_COPY_NAMES = ("usage_full.py", "uf_data.py", "uf_text.py", "uf_png.py", "uf_assets.py")
 
 
 def _touch(path: Path, age_days: float = 0) -> None:
@@ -55,15 +60,18 @@ def test_png_trend_uses_window_end(tmp_path):
     assert series[-1][0] == mod.g8date(max(r[0] for r in rows)).isoformat()
 
 
-def test_hermes_home_script_copy_does_not_drift(tmp_path, monkeypatch):
-    """旧装法那份副本如果存在，必须和仓库正本一致，否则等于两套账。"""
-    mod = _load(_fixture(tmp_path))
-    bundled = Path(mod.__file__).resolve()
-    if not REAL_HERMES_HOME:
-        return
-    legacy = Path(REAL_HERMES_HOME) / "scripts" / "usage_full.py"
-    if not legacy.is_file():
-        return  # 新装法没有副本，天然不会漂
-    assert legacy.read_bytes() == bundled.read_bytes(), (
-        f"{legacy} 与仓库正本不一致，同步一下（cp 仓库副本过去）"
+def test_hermes_home_script_copy_is_gone():
+    """副本装法已退役：`$HERMES_HOME/scripts/` 下再出现这几个文件就是错，不是「该同步了」。
+
+    以前这条断言是「副本存在就必须与正本一致」——用测试守一个不该存在的文件，
+    结果副本静默漂了 376 行也没人发现（2026-12-07 实测）。现在反向锁死。
+    """
+    home = REAL_HERMES_HOME
+    if not home:
+        pytest.skip("没有 HERMES_HOME，无从判断副本位置")
+    scripts_dir = Path(home) / "scripts"
+    strays = [scripts_dir / name for name in _RETIRED_COPY_NAMES if (scripts_dir / name).exists()]
+    assert not strays, (
+        "副本装法已退役，这些文件不该再出现（正本是插件自带的 scripts/）："
+        + ", ".join(str(p) for p in strays)
     )

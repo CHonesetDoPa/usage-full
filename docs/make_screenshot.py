@@ -21,8 +21,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parent
 SCRIPT = Path(os.environ.get("USAGE_FULL_SCRIPT") or PLUGIN / "scripts" / "usage_full.py")
-if not SCRIPT.is_file():  # 兼容旧装法
-    SCRIPT = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "scripts" / "usage_full.py"
+if not SCRIPT.is_file():
+    raise SystemExit(f"找不到后端脚本 {SCRIPT} —— 插件目录不完整")
 
 USAGE_DDL = """
 CREATE TABLE session_model_usage (

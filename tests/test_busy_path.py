@@ -21,14 +21,11 @@ import sys
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent / "__init__.py"
-# 后端脚本先找插件自带的 `scripts/`，再回落旧装法的 `$HERMES_HOME/scripts/`。
-# 以前这里是 `parents[3] / "scripts"`，等于写死「插件装在 $HERMES_HOME/plugins/xxx」：
-# 在仓库里或任意 clone 位置跑会指向不存在的路径（或更糟——指向 $HERMES_HOME/scripts
-# 的旧副本，让人以为通过了其实测的是另一份代码）。
-_HOME = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+# 后端脚本只认插件自带的 `scripts/`：脚本是随插件目录走的，没有第二个候选。
+# （`$HERMES_HOME/scripts/` 那份副本装法已退役，2026-12-07。）
 SCRIPT = PLUGIN.parent / "scripts" / "usage_full.py"
-if not SCRIPT.is_file():                       # 旧装法：脚本在 $HERMES_HOME/scripts
-    SCRIPT = _HOME / "scripts" / "usage_full.py"
+if not SCRIPT.is_file():
+    raise SystemExit(f"找不到后端脚本 {SCRIPT} —— 插件目录不完整，先按 AGENTS.md 装一遍")
 REPO = os.environ.get("HERMES_REPO", "/opt/hermes")
 sys.path.insert(0, REPO)
 

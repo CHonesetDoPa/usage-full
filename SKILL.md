@@ -22,11 +22,24 @@ token 预算文档。要查某次工具输出为什么被压短 → 压缩层的
 
 ## 装
 
+**只有一种装法** —— 官方插件安装器：
+
 ```bash
-git clone <仓库地址> usage-full && cd usage-full
-./install.sh            # 体检 + 软链到 $HERMES_HOME/plugins/usage-full + 冒烟
-./install.sh --json     # 给 agent：单行 JSON，退出码即结论（0 成功 / 1 环境 / 2 失败 / 3 需 --force）
-./install.sh --check    # 只体检不改文件
+hermes plugins install https://git.nekoc.cc/BittyHemmy/usage-full.git
+```
+
+它 clone 到 `$HERMES_HOME/plugins/usage-full` 并写 provenance；之后 `hermes plugins update usage-full`
+就能升级（`git pull`，`local/` 保留）。目录已存在但是自己 clone 的 → `hermes plugins adopt usage-full` 收编。
+
+**别做**：`git clone` 到别处再 `ln -s` 进 `plugins/`（官方安装器硬拒软链，`update` 也管不了）；
+`install.sh --link/--copy/--dest/--force`（已退役，直接 `exit 2`）。
+
+`install.sh` 只剩体检与资产预拉：
+
+```bash
+$HERMES_HOME/plugins/usage-full/install.sh --check --json   # 纯读体检
+$HERMES_HOME/plugins/usage-full/install.sh --json           # 体检 + 冒烟（rc 0 通过 / 1 环境不对）
+$HERMES_HOME/plugins/usage-full/install.sh --fetch-assets   # 预拉 CJK 字体 + Pillow
 ```
 
 装完**必须重启网关**（插件不是装完就生效）。
@@ -108,6 +121,7 @@ README 里[「报表块 × 出口」](README.md#报表块--出口哪个块在哪
 | 结构化报表字段（`--json` / 面板） | `scripts/uf_data.py` 的 `build_report()` |
 | 纯文本排版 | `scripts/uf_text.py` |
 | PNG 版式 / 配色 / 字号 / 卡片 | `scripts/uf_png.py`（tall 与宽版卡片集不同） |
+| 字体选择 / 缺字体怎么办 / 出图资产生命周期 | `scripts/uf_png.py` 的 `_font_path`，下载逻辑在 `scripts/uf_assets.py` |
 | 命令参数、CLI 入口 | `scripts/usage_full.py` |
 | 命令行为、图片投递、切图、重试 | `__init__.py` |
 | 面板路由、参数校验、缓存 TTL | `dashboard/plugin_api.py` |

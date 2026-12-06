@@ -33,16 +33,13 @@ def _default_script() -> Path:
     """The exact file ``/usagedetails`` runs — one source of truth, so the panel and the
     command cannot drift.
 
-    Order: ``USAGE_FULL_SCRIPT`` → the bundled copy → ``$HERMES_HOME/scripts/usage_full.py``
-    (the latter only for the old install layout).
+    Order: ``USAGE_FULL_SCRIPT`` → the copy bundled with the plugin. The old
+    ``$HERMES_HOME/scripts/usage_full.py`` fallback is retired along with that install
+    layout; ``hermes plugins install`` is the only supported way in.
     """
     env = os.environ.get("USAGE_FULL_SCRIPT")
     if env:
         return Path(os.path.expanduser(env))
-    for cand in (_PLUGIN_DIR / "scripts" / "usage_full.py",
-                 _HOME / "scripts" / "usage_full.py"):
-        if cand.is_file():
-            return cand
     return _PLUGIN_DIR / "scripts" / "usage_full.py"
 
 
