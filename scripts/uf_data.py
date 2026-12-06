@@ -1024,6 +1024,29 @@ def tool_panes(split_rows, nprof: int, tools) -> list[tuple]:
 
 
 
+def session_context_avgs(src) -> list[float]:
+    """每个会话的「平均单次调用上下文」= (input + cache_read) / 该会话总调用数。
+
+    `session_stats()["peak_context"]` 与 `health_stats()["context_max"]` 都从这里取，
+    保证同一份数据两个出口必然相等（2026-12-07 统一口径）。
+
+    行的粒度是 (会话 × 模型 × 类别)，单次调用的真实峰值在行上无法还原；按会话把行加
+    起来再除以该会话总 calls、最后取最大，是能做到的最好近似。旧写法对**每一行**单独
+    求平均再取 max，等于「最贵的那个 (会话×模型×类别) 组合」，同一天能比 context_max
+    高出 1.2–1.5 倍，同一张 PNG 上下印两个矛盾的数。
+    """
+    per_sess: dict = {}
+    for r in src or ():
+        calls = r[1] or 0
+        if not calls:
+            continue
+        key = (r[11] if len(r) > 11 else "default", r[8])
+        slot = per_sess.setdefault(key, [0.0, 0.0])
+        slot[0] += (r[2] or 0) + (r[4] or 0)
+        slot[1] += calls
+    return [p / c for p, c in per_sess.values() if c]
+
+
 def session_stats(rows, meta, raw=None) -> dict:
     sessions = by_session(rows)
     # enrich titles
@@ -1033,18 +1056,11 @@ def session_stats(rows, meta, raw=None) -> dict:
     count = len(sessions)
     avg_calls = (sum(s["calls"] for s in sessions) / count) if count else 0.0
     avg_tokens = (sum(s["total"] for s in sessions) / count) if count else 0.0
-    peak_context = 0
-    # 峰值上下文 = 单次调用的 prompt 体量，是「行」的属性；摊过日内的 rows 里 calls 是
-    # 分数，拿它当分母会把峰值放大几十倍，所以一律用原始行算。
-    for r in (raw if raw else rows):
-        calls = r[1] or 0
-        if not calls:
-            continue
-        # 单次调用的上下文体量 = (input + cache_read) / 该行调用次数
-        v = ((r[2] or 0) + (r[4] or 0)) / calls
-        if v > peak_context:
-            peak_context = v
-    peak_context = int(round(peak_context))
+    # 峰值上下文 = 「该会话平均单次调用的 prompt 体量」里最大的那个 —— 与
+    # health_stats()["context_max"] 同源（session_context_avgs），两个数必然相等。
+    # 用原始行算：摊过日内的 rows 里 calls 是分数，拿它当分母会把峰值放大几十倍。
+    ctx = session_context_avgs(raw if raw else rows)
+    peak_context = int(round(max(ctx))) if ctx else 0
     return {"count": count, "avg_calls": avg_calls, "avg_tokens": avg_tokens, "peak_context": peak_context}
 
 
@@ -1549,16 +1565,9 @@ def health_stats(day, raw=None, lo: float = 0.0, hi: float = float("inf"),  # no
     压缩次数比总量更能说明「是不是该开新会话了」。
     """
     src = raw if raw else day
-    per_sess: dict = {}
-    for r in src:
-        calls = r[1] or 0
-        if not calls:
-            continue
-        key = (r[11] if len(r) > 11 else "default", r[8])
-        slot = per_sess.setdefault(key, [0.0, 0.0])
-        slot[0] += (r[2] or 0) + (r[4] or 0)
-        slot[1] += calls
-    ctx = [p / c for p, c in per_sess.values() if c]
+    # 与 session_stats()["peak_context"] 共用同一份「会话平均单次上下文」（2026-12-07
+    # 统一口径）—— 同一份数据两个出口给出不同数字是个 bug，不是两种视角。
+    ctx = session_context_avgs(src)
     big = [v for v in ctx if v >= 100_000]
 
     comp = agg([r for r in day if r[7] == "compression"])

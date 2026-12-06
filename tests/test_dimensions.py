@@ -161,11 +161,56 @@ def test_session_stats_reports_counts_and_peak_context(tmp_path):
     st = mod.session_stats(rows, meta)
     assert st["count"] == 3, st
     assert round(st["avg_calls"], 1) == 7.0, st          # (10+6+5)/3
-    # 峰值上下文 = 单次调用最大 input+cache_read：s-cron-1 为 (100+900)/10 次
+    # 峰值上下文 = 「会话内平均单次 input+cache_read」里最大：s-cron-1 为 (100+900)/10 次
     assert st["peak_context"] == 100, st
+    # 同一份数据，会话画像的峰值必须等于上下文健康的最高（2026-12-07 统一口径）
+    assert st["peak_context"] == mod.health_stats(rows)["context_max"], st
     top = mod.top_sessions(rows, meta, limit=2)
     # 按报表口径（读+写）排序：cron 100+40+900=1040 > telegram 300+60+100=460
     assert len(top) == 2 and top[0]["title"] == "每日用量报表推送", top
+
+
+def _multi_row_fixture(tmp_path: Path) -> Path:
+    """一个会话**多行**（两个模型各记一行），这是 home 里真实的形态。
+
+    用来锁住「按行单独求平均」这个 bug：s-multi 两行 400/6 与 576/2，
+    行粒度最大值 = 288，会话聚合才是 (400+576)/8 = 122。只有多行 fixture
+    才能把两种算法区分开 —— 单行 fixture 下它们恒等，门禁形同虚设。
+    """
+    home = tmp_path / "hermes_multi"
+    t = _now() - 120
+    _make_db(
+        home / "state.db",
+        [
+            ("s-multi", "CMD/A", "main", 6, 300, 0, 100, 0, 0, t, t + 5),
+            ("s-multi", "CMD/B", "main", 2, 576, 0, 0, 0, 0, t + 6, t + 10),
+            ("s-small", "CMD/A", "main", 4, 40, 0, 0, 0, 0, t + 20, t + 25),
+        ],
+        [],
+        [
+            ("s-multi", "telegram", "dm", "多模型会话", 8, 9, 876, 0, t, t + 10),
+            ("s-small", "cron", "dm", "小会话", 4, 3, 40, 0, t + 20, t + 26),
+        ],
+    )
+    return home
+
+
+def test_peak_context_equals_health_context_max_on_multi_row_sessions(tmp_path):
+    """J1 + J2：多行会话下 peak_context 必须等于 context_max，且能抓住旧算法。
+
+    旧实现逐行求平均再取 max → 288；按会话聚合 → 122。改回旧算法这条必红。
+    """
+    mod = _load(_multi_row_fixture(tmp_path))
+    rows = mod.load_rows()
+    meta = mod.load_session_meta()
+    st = mod.session_stats(rows, meta)
+    hc = mod.health_stats(rows)
+    assert st["count"] == 2, st
+    assert hc["context_max"] == 122, hc        # (400 + 576) / (6 + 2)
+    assert st["peak_context"] == 122, st
+    assert st["peak_context"] == hc["context_max"], (st, hc)
+    # 行粒度的「最贵组合」是 576/2 = 288，旧口径会报这个数
+    assert st["peak_context"] != 288, st
 
 
 # ── 4. 近 N 天序列 ───────────────────────────────────────────────────────────
