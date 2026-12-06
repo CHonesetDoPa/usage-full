@@ -1,7 +1,7 @@
 ---
 name: usage-full
 description: "Install, run, or extend the /usagedetails token report plugin."
-version: 1.0.0
+version: 1.1.0
 author: BittyHemmy
 license: CC0-1.0
 platforms: [linux, macos]
