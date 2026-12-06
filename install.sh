@@ -132,17 +132,21 @@ UPDATED=0
 if [ -e "$DEST" ] || [ -L "$DEST" ]; then
   if [ -L "$DEST" ]; then
     _target=$(resolve_link "$DEST")
-    # 软链本身就要求「指向本仓」或「--force」，否则继续走会写进链接目标 ——
-    # 而 install_copy 的第一句是 `find "$DEST" ... -exec rm -rf`，对软链来说
-    # 删的就是**仓库自己**（2026-12-07 实测：link 装完再 --copy，仓库被清空）。
+    # 软链要单独处理：install_copy 的第一句是
+    # `find "$DEST" ... -exec rm -rf`，对软链来说删的是**仓库自己**
+    # （2026-12-07 实测：link 装完再 --copy，仓库被清空）。
+    # 顺序很重要：先判「指向本仓的 link 调用」= 幂等跳过，再判 --force，
+    # 最后才拒绝 —— 把 --force 放在拒绝分支后面会让它永远执行不到
+    # （tests/test_install.sh 用例 2 抓到的）。
     if [ "$_target" = "$REPO_DIR" ] && [ "$MODE" = link ]; then
       say "  = 已经是指向本仓的软链，跳过"; UPDATED=1
+    elif [ "$FORCE" -eq 1 ]; then
+      # 只删链接本身，绝不动链接目标
+      rm -f "$DEST" && say "  - 已按 --force 移除旧的软链 $DEST"
     elif [ "$_target" = "$REPO_DIR" ]; then
       say "  ! $DEST 是指向本仓的软链；先删掉它再走 --copy（不会替你删）"
       [ "$JSON" -eq 1 ] && printf '{"ok":false,"needs_force":true,"dest":"%s"}\n' "$(jesc "$DEST")"
       exit 3
-    elif [ "$FORCE" -eq 1 ]; then
-      rm -f "$DEST"; say "  - 已按 --force 移除旧的软链 $DEST"
     else
       say "  ! $DEST 已是指向别处的软链（$_target）。加 --force 覆盖，或换 --dest"
       [ "$JSON" -eq 1 ] && printf '{"ok":false,"needs_force":true,"dest":"%s"}\n' "$(jesc "$DEST")"
