@@ -483,7 +483,10 @@ def _gap_center(blank: set, y: int, lo: int, hi: int) -> int:
 
 
 def _page_number(path: str, default: int = 1) -> int:
-    """``usage-2026-11-23-000027-p2.png`` → 2；没切片编号（单张）时用 ``default``。"""
+    """``usage-2026-11-23-000027-p2.png`` → 2；没切片编号（单张）时用 ``default``。
+
+    已无生产调用方（页码 caption 2026-12-07 退役），保留仅供测试与外部脚本取号。
+    """
     stem = os.path.splitext(os.path.basename(path))[0]
     m = re.search(r"-p(\d+)$", stem)
     return int(m.group(1)) if m else default
@@ -514,9 +517,10 @@ def _send_photo_split(token: str, chat_id: str, thread_id: str, path: str,
             _upload_log(f"尺寸不合格改 document：{os.path.basename(part)}")
             safe.append((part, True))
     for i, (part, as_document) in enumerate(safe):
-        caption = "" if total == 1 else (f"{i + 1}/{total}" + ("（续）" if i else ""))
+        # 不带「1/3」这种页码：图本身就是连着的三张卡片，用户自己能看出来顺序
+        # （2026-12-07 CH 定）。caption 只在显式传入时才发。
         ok, detail = _send_image(token, chat_id, thread_id, part, as_document=as_document,
-                                 caption=caption)
+                                 caption="")
         if not ok:
             return False, f"第 {i + 1}/{total} 张失败：{detail}", [p for p, _ in safe[i:]]
         _upload_log(f"send{'Document' if as_document else 'Photo'} 成功 "
@@ -766,11 +770,10 @@ def _handle(raw_args: str = "", target: tuple | None = None, live_block: str = "
                 logger.warning("usagedetails: sendPhoto 失败，未发出的 %d 页改走 sendDocument：%s",
                                len(pending), detail)
                 _upload_log(f"回落 sendDocument pending={len(pending)}：{detail}")
-                for i, part in enumerate(pending):
-                    no = _page_number(part, i + 1)
-                    cap = "" if len(pending) == 1 else f"第 {no} 页"
+                for part in pending:
+                    # 同样不带页码：图自己会说话（2026-12-07 CH 定）
                     ok, detail = _send_image(token, chat_id, thread_id, part,
-                                             as_document=True, caption=cap)
+                                             as_document=True, caption="")
                     if not ok:
                         break
                     _upload_log(f"sendDocument 成功 chat={chat_id} "

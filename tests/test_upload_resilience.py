@@ -191,6 +191,25 @@ class PhotoFallbackTests(unittest.TestCase):
             Image.new("RGB", (w, h), (13, 17, 24)).save(p)
             self.assertIs(plugin._photo_ok(str(p)), want, f"{w}×{h} 判断错了")
 
+    def test_multi_page_sends_no_caption(self):
+        """多张图不许带「1/3」「2/3」页码 —— 图是连着的卡片，编号纯属噪音（2026-12-07 CH 定）。"""
+        parts = []
+        for i in (1, 2, 3):
+            p = Path(self.tmp.name) / f"usage-x-p{i}.png"
+            Image.new("RGB", (2200, 1400), (13, 17, 24)).save(p)
+            parts.append(str(p))
+        captions = []
+
+        def fake_send(token, chat_id, thread_id, path, as_document=True, caption=""):
+            captions.append(caption)
+            return True, ""
+
+        with patch.object(plugin, "_split_long_png", lambda path, max_side=2560: parts), \
+             patch.object(plugin, "_send_image", fake_send):
+            ok, detail, _ = plugin._send_photo_split("tok", "-100", "77", parts[0])
+        self.assertTrue(ok, detail)
+        self.assertEqual(captions, ["", "", ""], "三张图都不该带 caption")
+
     def test_handler_sends_pending_pages_as_documents(self):
         image = Path(self.tmp.name) / "usage-2026-11-23-000027.png"
         image.write_bytes(b"x")
@@ -221,7 +240,7 @@ class PhotoFallbackTests(unittest.TestCase):
 
         self.assertEqual([(d[0].endswith("-p1.png"), d[1]) for d in docs],
                          [(True, True), (False, True)], "两页都该以 document 形式补发")
-        self.assertEqual([d[2] for d in docs], ["第 1 页", "第 2 页"])
+        self.assertEqual([d[2] for d in docs], ["", ""], "回落路径也不带页码（2026-12-07 CH 定）")
 
 
 class PageNumberTests(unittest.TestCase):
