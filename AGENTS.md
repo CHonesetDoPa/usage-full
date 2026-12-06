@@ -47,7 +47,7 @@ cd usage-full && ./install.sh            # 软链到 $HERMES_HOME/plugins/usage-
 | `USAGE_FULL_SCRIPT` | 插件自带 `scripts/usage_full.py` | 显式指定后端脚本 |
 | `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化 JSON；`off` = 强制忽略 |
 | `USAGE_DETAILS_TITLE` / `USAGE_DETAILS_FONT` / `USAGE_DETAILS_GREETINGS` | 空 | 覆盖标题 / 字体 / 短句池 |
-| `USAGE_FULL_TZ` | `Asia/Shanghai` | 时区（IANA 名）；日界线与全部时间标签跟随 |
+| `USAGE_FULL_TZ` | 本机时区 | 时区（IANA 名）；留空则跟随本机（`TZ` → `/etc/localtime` → `/etc/timezone`），全探测不到才回退 `Asia/Shanghai` |
 | `USAGE_FULL_ATTRIB` | `split` | 日内归属口径：`split` 按消息密度分摊 / `session` 整行归起始日 |
 
 ## 改个性化内容

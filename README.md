@@ -97,7 +97,7 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 | `--aspect tall\|16:9\|16:10`（CLI） | PNG 版式；默认取自本地配置 `"aspect"`，再缺则 `tall` |
 | `--theme dark\|light`（CLI） | PNG 配色；默认 `dark`（命令里的 `dark`/`light` 会覆盖并记住） |
 | `--attrib split\|session`（CLI） | 日内归属口径，见下节「跨午夜怎么归日」 |
-| `--tz NAME`（CLI） | 临时时区（**注意**：只换主脚本那份，文本/PNG 的标签仍按原时区，见「本地个性化」节） |
+| `--tz NAME`（CLI） | 临时换时区，四个出口一起生效（优先级最高，见「本地个性化」节） |
 | `dark` / `light`（`暗色` / `亮色`） | 配色，选过会记住 |
 | `help` | 打印帮助 |
 
@@ -165,7 +165,7 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 | `USAGE_DETAILS_FONT` | 自动探测 | 出图字体（TTF/OTF/TTC） |
 | `USAGE_DETAILS_GREETINGS` | 空 | 页脚短句池文件，每行一条，`#` 开头为注释；留空用内置几条 |
 | `USAGE_DETAILS_LOCAL` | 自动探测 | 本地个性化配置文件路径，见下节；设 `off` 可强制忽略 |
-| `USAGE_FULL_TZ` | `Asia/Shanghai` | 时区（IANA 名），日界线与所有时间标签跟着变 |
+| `USAGE_FULL_TZ` | 本机时区 | 时区（IANA 名），日界线与所有时间标签跟着变；显式设了就不再跟随本机 |
 | `USAGE_FULL_ATTRIB` | `split` | 日内归属口径：`split` 分摊 / `session` 旧口径 |
 | `TELEGRAM_BOT_TOKEN` | 读 `$HERMES_HOME/.env` | 直发图片用；缺失时自动回落纯文本 |
 
@@ -200,17 +200,24 @@ cp -r local.example local && $EDITOR local/config.json
 | `font` | 出图字体 | `USAGE_DETAILS_FONT` |
 | `quips_file` | 页脚短句池，每行一条，`#` 注释；同一天固定取同一条 | `USAGE_DETAILS_GREETINGS` |
 | `aspect` | 默认版式：`tall` / `16:9` / `16:10`，非法值回落 `tall` | `--aspect` |
-| `tz` | IANA 时区名（空 = 跟 `USAGE_FULL_TZ` → 再空则 `Asia/Shanghai`）；日界线、时段分布、全部时间标签跟着走 | `USAGE_FULL_TZ`、`--tz` |
+| `tz` | IANA 时区名；留空 = **跟随本机时区**（探测不到才回退 `Asia/Shanghai`）。日界线、时段分布、全部时间标签跟着走 | `USAGE_FULL_TZ`、`--tz` |
 | `attrib` | 日内归属口径：`split`（默认，按消息密度分摊）/ `session`（整行归 `first_seen` 那天） | `USAGE_FULL_ATTRIB`、`--attrib` |
 
-两条优先级不一样，别记反（`uf_data.py:138-151` 与 `:476-481`）：
+优先级（两边**已统一**，`uf_data.py:67-97` 与 `:583`）：
 
-- `attrib`：**`--attrib` > `USAGE_FULL_ATTRIB` > 本地 `"attrib"` > `split`**。
-- `tz`：本地 `"tz"` 在模块 import 时就生效，**压过** `USAGE_FULL_TZ`；填了合法值后环境变量不再起作用。空串才轮到环境变量。
+```
+--tz / --attrib  >  USAGE_FULL_TZ / USAGE_FULL_ATTRIB  >  本地 "tz" / "attrib"  >  本机时区  >  Asia/Shanghai
+                                                                        ↑ 只有 tz 有这一层
+```
 
-`--tz` 目前只换掉了主脚本持有的那份时区：`uf_text` / `uf_png` 各自 `from uf_data import GMT8` 留了引用副本，
-文本与 PNG 里的「GMT+8」标签和日界仍按原时区走（实测 `--tz Pacific/Kiritimati` 之后标题还是 `GMT+8`）。
-要整体换时区，用本地 `"tz"` 或 `USAGE_FULL_TZ`，别用 `--tz`。
+**默认跟随本机时区**（2026-12-06 定）。探测链：`TZ` 环境变量 → `/etc/localtime` 指向的
+`zoneinfo/<Region>/<City>` → `/etc/timezone` 文本。三条都不通才回退硬编码 `Asia/Shanghai`
+（保证没装 tzdata 的精简镜像还能跑）。
+
+不用 `datetime.now().astimezone().tzinfo` 的原因是那玩意返回**固定偏移**（`CST` +08:00），
+丢了 DST 规则和时区名 —— 跨夏令时的时区会把日界线算错一天。
+
+想让账固定跟着某个时区（比如 CI 里要和本地对账），显式设 `USAGE_FULL_TZ` 即可，它压过本机探测。
 
 配色不开放任意覆盖：只有 `dark` / `light` 两套预设，用 `/usagedetails dark` / `light`（或面板上的开关）切换，选过的会记住。这样对比度和可读性不会被某个颜色配歪。
 

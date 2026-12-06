@@ -17,19 +17,109 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, UTC
 from zoneinfo import ZoneInfo
 
+def _is_zone(name: str) -> bool:
+    """这个字符串是不是一个能用的 IANA 时区名。"""
+    if not name:
+        return False
+    try:
+        ZoneInfo(name)
+        return True
+    except Exception:
+        return False
+
+
+def _system_tz_name() -> str:
+    """探测本机时区的 IANA 名；探测不到返回空串（由调用方决定回退到哪）。
+
+    三条来源按可靠性排：容器里 ``TZ`` 常被显式设好；裸机上 ``/etc/localtime``
+    是指向 ``/usr/share/zoneinfo/<Region>/<City>`` 的符号链接，能直接取出名字；
+    ``/etc/timezone`` 是 Debian 系的文本副本。三条都拿不到就返回空，**不猜**。
+
+    为什么不用 ``datetime.now().astimezone().tzinfo``：那返回的是**固定偏移**
+    （``CST`` +08:00 这种），丢了 DST 规则和时区名 —— 跨夏令时的时区会算错日界线。
+    """
+    name = (os.environ.get("TZ") or "").strip().lstrip(":")
+    if _is_zone(name):
+        return name
+
+    try:
+        target = os.path.realpath("/etc/localtime")
+        marker = "zoneinfo/"
+        idx = target.rfind(marker)
+        if idx >= 0:
+            name = target[idx + len(marker):]
+            if _is_zone(name):
+                return name
+    except OSError:
+        pass
+
+    try:
+        with open("/etc/timezone", encoding="utf-8") as fh:
+            name = fh.read().strip()
+        if _is_zone(name):
+            return name
+    except OSError:
+        pass
+
+    return ""
+
+
 def _resolve_tz() -> ZoneInfo:
-    """时区：USAGE_FULL_TZ（IANA 名）→ 默认 Asia/Shanghai，坏名字只警告不连坐。"""
+    """时区优先级：``--tz`` > ``USAGE_FULL_TZ`` > 本地 ``"tz"`` > 本机时区 > ``Asia/Shanghai``。
+
+    和 ``attrib_mode()`` 用同一套顺序（2026-12-06 统一；之前 ``tz`` 是反的 ——
+    本地配置压过环境变量，而 ``attrib`` 是环境变量压过本地，两条手心手背）。
+
+    本机时区排第四而不排第一，是因为「这台机器上跑出来的账」默认该跟这台机器的
+    日界线走；但显式配置永远压过它。``Asia/Shanghai`` 只是探测全失败时的兜底
+    （也保证没有 tzdata 的精简镜像还能跑）。
+    """
     name = (os.environ.get("USAGE_FULL_TZ") or "").strip()
     if name:
         try:
             return ZoneInfo(name)
         except Exception:
-            print(f"[usage-full] 未知时区 {name!r}，回落 Asia/Shanghai", file=sys.stderr)
+            print(f"[usage-full] 未知时区 USAGE_FULL_TZ={name!r}，回落本机时区",
+                  file=sys.stderr)
+
+    local_name = str(LOCAL.get("tz") or "").strip()
+    if local_name:
+        try:
+            return ZoneInfo(local_name)
+        except Exception:
+            print(f"[usage-full] 未知时区 local tz={local_name!r}，回落本机时区",
+                  file=sys.stderr)
+
+    sys_name = _system_tz_name()
+    if sys_name:
+        return ZoneInfo(sys_name)
+
     return ZoneInfo("Asia/Shanghai")
 
 
 
-GMT8 = _resolve_tz()   # 变量名保留：全脚本旧引用都是它，改的是它指向哪个时区
+# 注意：GMT8 的赋值在下面「本地个性化配置」之后（`_init_tz()`）——
+# _resolve_tz() 要读 LOCAL["tz"]，而 LOCAL 是后加载的。见文件中的调用点。
+
+
+def set_tz(name) -> None:
+    """运行期改时区（``--tz`` 用）。``uf_data.GMT8`` 是唯一权威值。
+
+    **别直接写 ``globals()["GMT8"] = ...``**：``uf_text`` / ``uf_png`` 早期是
+    ``from uf_data import GMT8``，那会留下一份 import 期的引用副本 —— 改了 uf_data
+    的、改不动它们的，于是 ``--tz Pacific/Kiritimati`` 之后标题还印 ``GMT+8``
+    （2026-12-06 实测）。现在两个渲染层都改成 ``uf_data.GMT8`` 现读，这个 setter
+    是唯一入口，改完四边一起变。
+
+    非法名字抛 ``ZoneInfoNotFoundError``（由调用方决定怎么提示）。
+    """
+    global GMT8
+    GMT8 = name if isinstance(name, ZoneInfo) else ZoneInfo(name)
+
+
+def tz_now() -> datetime:
+    """当前时区的 ``datetime.now()`` —— 渲染层别再自己 ``datetime.now(GMT8)``。"""
+    return datetime.now(GMT8)
 
 
 
@@ -134,21 +224,17 @@ def _load_local() -> dict:
 LOCAL = _load_local()
 
 
+# 时区初始化：必须放在 LOCAL 之后 —— _resolve_tz() 要吃 LOCAL["tz"]。
+GMT8 = _resolve_tz()
+
 
 def _apply_local_tz() -> None:
-    """local/config.json 的 "tz" 覆盖时区；坏名字只警告，不回滚已生效的时区。"""
+    """重新按当前 LOCAL 解析时区。保留给外部（测试打补丁 LOCAL 后）显式重算。
+
+    正常路径不用调：模块加载时 `_resolve_tz()` 已经算过一次（含 LOCAL["tz"]）。
+    """
     global GMT8
-    name = str(LOCAL.get("tz") or "").strip()
-    if not name:
-        return
-    try:
-        GMT8 = ZoneInfo(name)
-    except Exception:
-        print(f"[usage-full] local tz {name!r} 无效，已忽略", file=sys.stderr)
-
-
-# 模块加载即生效：本地配置里的 tz 要在算任何日期之前换掉
-_apply_local_tz()
+    GMT8 = _resolve_tz()
 
 
 PROFILE_ERRORS: list[str] = []

@@ -33,6 +33,7 @@ python -m pytest tests -q
 | `test_local_config.py` | 本地个性化层：标题/副标题/落款/短句池/默认版式，坏 JSON 只警告 |
 | `test_cache_and_sync.py` | 缓存清理，以及「旧装法副本不许和仓库正本漂移」 |
 | `test_quip.py` | 页脚短句池的 emoji 清洗（默认打仓库自带示例池） |
+| `test_timezone.py` | 时区链路：`--tz` 四出口联动、跟随本机时区、回退 `Asia/Shanghai` |
 | `test_upload_resilience.py` | 投递韧性：域名失败兜底字面量 IP、读超时不重试、回落只补发没发出的页 |
 | `test_dashboard_api.py` | 面板后端与命令必须读同一个脚本，聚合能对上总数 |
 | `test_busy_path.py` | 忙碌态命令接管（需要能 import 到 Hermes 自己的 `hermes_cli`） |

@@ -7,7 +7,8 @@ from __future__ import annotations
 import unicodedata
 from datetime import datetime
 
-from uf_data import GMT8, fmt, io, share, tz_text
+import uf_data
+from uf_data import fmt, io, share, tz_text
 from uf_data import (
     LIVE_BLOCK,
     RAW_ROWS,
@@ -95,7 +96,7 @@ def render_plain(rows, all_rows, args, raw_rows=None) -> str:
     lo, hi, label = window(args)
     day = [r for r in rows if lo <= r[0] < hi]
     L: list[str] = []
-    now8 = datetime.now(GMT8)
+    now8 = datetime.now(uf_data.GMT8)
 
     span = (
         f"{hhmm(day[0][0])} → {hhmm(max(r[10] for r in day))}"

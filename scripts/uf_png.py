@@ -5,7 +5,7 @@ import calendar as _cal
 import os
 from datetime import datetime, timedelta
 
-from uf_data import GMT8
+import uf_data
 from uf_data import (
     HERE,
     LOCAL,
@@ -170,7 +170,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     f_title, f_section = font(60, True), font(36, True)
     f_label, f_body, f_small = font(26), font(29), font(22)
     f_value = font(33, True)
-    now = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M ") + tz_text()
+    now = datetime.now(uf_data.GMT8).strftime("%Y-%m-%d %H:%M ") + tz_text()
 
     compact = _compact
 
@@ -694,7 +694,7 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
 
     # ── 左：本月月历。三种格：有记录 = 深浅实心；本月未到 = 空心；非本月 = 实心暗格 ──
     _my = y7 + 150
-    _today = datetime.now(GMT8).date()
+    _today = datetime.now(uf_data.GMT8).date()
     if _cal_month:
         _mk = _cal_month
         _mx = M + 40
@@ -852,7 +852,7 @@ def _render_wide(_rows, all_rows, args, path: str, day, label: str, raw_rows=Non
     f_title, f_section = font(px(42), True), font(px(25), True)
     f_label, f_body, f_small = font(px(18)), font(px(20)), font(px(15))
     f_row = font(px(17))
-    now = datetime.now(GMT8).strftime("%H:%M")
+    now = datetime.now(uf_data.GMT8).strftime("%H:%M")
 
     compact = _compact
 

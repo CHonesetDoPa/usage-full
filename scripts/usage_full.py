@@ -81,7 +81,10 @@ def main() -> None:
 
     if args.tz:
         try:
-            globals()["GMT8"] = ZoneInfo(args.tz)
+            # 走 setter 而不是写 globals()：uf_data.GMT8 是唯一权威值，
+            # uf_text / uf_png 现在都在渲染时现读它（早期是 import 期副本，
+            # 于是 --tz 改了主脚本、改不动渲染层，标题仍印 GMT+8）。
+            uf_data.set_tz(args.tz)
         except Exception:
             print(f"未知时区 {args.tz!r}（要 IANA 名，例如 Asia/Shanghai / Europe/Berlin）",
                   file=sys.stderr)
@@ -126,8 +129,8 @@ def main() -> None:
             elif args.days:
                 slug = f"last{args.days}d"
             else:
-                slug = datetime.now(GMT8).strftime("%Y-%m-%d")
-            path = os.path.join(HERE, "cache", "usage", f"usage-{slug}-{datetime.now(GMT8):%H%M%S}.png")
+                slug = datetime.now(uf_data.GMT8).strftime("%Y-%m-%d")
+            path = os.path.join(HERE, "cache", "usage", f"usage-{slug}-{datetime.now(uf_data.GMT8):%H%M%S}.png")
         print(render_image(rows, rows, args, path, raw_rows=raw))
         return
     print(render_plain(rows, rows, args, raw_rows=raw))

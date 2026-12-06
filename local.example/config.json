@@ -1,16 +1,13 @@
 {
   "_comment": "复制成 local/config.json 后按需修改；local/ 已被 .gitignore 忽略，git pull 不会冲突。全部字段可选，缺哪个用哪个的默认值，未知字段忽略。",
-
   "title": "Hermes Token 用量",
   "subtitle": "",
   "footer_note": "",
   "font": "",
   "quips_file": "local/quips.txt",
   "aspect": "tall",
-
   "tz": "",
-  "_tz_comment": "IANA 时区名（Asia/Shanghai / Europe/Berlin …）；留空 = Asia/Shanghai。日界线、时段分布、时间标签一整套都会跟着走，也可用 --tz 或 USAGE_FULL_TZ 临时覆盖。",
-
+  "_tz_comment": "IANA 时区名（Asia/Shanghai / Europe/Berlin …）；留空 = 跟随本机时区。本机探测走 TZ → /etc/localtime → /etc/timezone，都不通才回退 Asia/Shanghai。优先级：--tz > USAGE_FULL_TZ > 这里的 tz > 本机。日界线、时段分布、时间标签一整套都会跟着走。",
   "attrib": "",
   "_attrib_comment": "日内归属口径：split（默认，跨午夜的行按消息时间密度摊到真实小时/日期）/ session（旧口径，整行归 first_seen 那天）。"
 }

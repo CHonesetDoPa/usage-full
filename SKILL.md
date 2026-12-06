@@ -130,11 +130,14 @@ python scripts/usage_full.py --days 1        # 最快确认数据源通
 
 - **总 tokens = 读（缓存读 + 未命中输入）+ 写（输出）**。只算 `input + output` 会少一个数量级。
 - **跨午夜的行必须摊分**：一行能记好几个小时，整行归起始日会把 17% 的 token 错记到前一天，所有「vs 昨日」结论跟着歪。默认 `--attrib split` 已摊；要跟账单对账才用 `session`。
-- **`--tz` 只换主脚本那份时区**：`uf_text` / `uf_png` 各自 `from uf_data import GMT8` 持有引用副本，
-  `usage_full.main()` 里 `globals()["GMT8"] = ZoneInfo(...)` 改不到它们 —— 实测 `--tz Pacific/Kiritimati`
-  之后文本标题仍是 `GMT+8`。要整体换时区用 `USAGE_FULL_TZ` 或本地 `"tz"`。
-- **本地 `"tz"` 压过 `USAGE_FULL_TZ`**（`uf_data._apply_local_tz()` 在 import 期执行），而 `attrib` 正好相反
-  （`--attrib` > `USAGE_FULL_ATTRIB` > 本地）。两条优先级不对称，别按「统一规则」推断。
+- **时区默认跟随本机**（2026-12-06 定）：`USAGE_FULL_TZ` 留空时走本机探测
+  （`TZ` → `/etc/localtime` → `/etc/timezone`），全失败才回退 `Asia/Shanghai`。
+  优先级 `--tz` > `USAGE_FULL_TZ` > 本地 `"tz"` > 本机 > `+8`，和 `attrib` 同一套顺序。
+  别用 `datetime.now().astimezone().tzinfo` 取时区 —— 那是固定偏移，丢 DST 规则。
+- **`GMT8` 只在 `uf_data` 里有一份真相**：渲染层曾经 `from uf_data import GMT8`，
+  那是 import 期副本，于是 `--tz` 改了主脚本却改不动渲染层，标题仍印原时区（2026-12-06 修）。
+  现在 `uf_text` / `uf_png` 都写 `uf_data.GMT8` 现读，`usage_full.py` 里也不许出现裸 `GMT8`
+  （`tests/test_timezone.py` 扫源码守着）。改时区唯一入口是 `uf_data.set_tz()`。
 - **面板的过滤参数必须叫 `only`，不能叫 `profile`**：dashboard 的 `fetchJSON` 给每个插件请求自动附
   `?profile=<active>`，接了就是静默缩成启动 profile，其它 profile 的 token 全消失。
 - **top-N 先分类再合并**，别先 `[:6]` 再合并「其他」—— 第 7 名往后会整条消失，头部和卡片对不上。
