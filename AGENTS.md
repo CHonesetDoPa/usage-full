@@ -91,12 +91,33 @@ install.sh             本文件描述的安装器
 
 | 想改什么 | 去哪 |
 | --- | --- |
-| 数字口径（什么算 token、怎么归日、怎么摊分） | `uf_data.py`，只改一处，三个出口同时生效 |
-| 纯文本排版（分区线、缩进、抬头） | `uf_text.py` |
-| PNG 版式、配色、字号、卡片 | `uf_png.py` |
+| 数字口径（什么算 token、怎么归日、怎么摊分） | `uf_data.py` 的聚合函数（`agg` / `group` / `io` / `share`）—— 只改一处，四个出口同时生效 |
+| 结构化报表的字段形状（`--json` / 面板 `/report`） | `uf_data.py` 的 `build_report()`。**只影响这两个出口**，文本和 PNG 不走它 |
+| 纯文本排版（分区线、缩进、抬头） | `uf_text.py` 的 `render_plain()` |
+| PNG 版式、配色、字号、卡片 | `uf_png.py`（tall 走 `render_image()`，宽版走 `_render_wide()`，两版卡片集合不同） |
 | 命令参数、CLI 入口 | `usage_full.py` 的 `main()` |
-| 命令行为、图片投递、切图 | `__init__.py` |
-| 面板路由、缓存、字段 | `dashboard/plugin_api.py` |
+| 命令行为、图片投递、切图、重试、回落链 | `__init__.py`（`_handle` / `_send_photo_split` / `_telegram_post`） |
+| 面板路由、参数校验、缓存 TTL、出图缓存 | `dashboard/plugin_api.py` |
+| 面板界面（卡片、切换开关、文案） | `dashboard/dist/index.js` + `style.css`（改完重启 dashboard，不走构建） |
+| 技能调用频次的数据来源 | `tool_notes.py`（`post_tool_call` 钩子，fail-open）→ 落 `state/tool_calls.sqlite` |
+| 缓存挽回复盘的归因口径 | `uf_data.py` 的 `cache_probe()`（**只有面板消费**） |
+| 效率与健康那三块（常驻 prompt / 单位产出 / 上下文健康） | `uf_data.py` 的 `prompt_stats()` / `efficiency_stats()` / `health_stats()` |
+| 页脚短句池、标题、落款 | `local/config.json`（**不要改代码**），见「改个性化内容」 |
+| 示例图 | `docs/make_screenshot.py`（假数据，零个人痕迹；改完重跑会更新 `docs/screenshot.png`） |
+| 安装器（体检 / 软链 / 冒烟 / `--json`） | `install.sh` |
+| 测试夹具与假库 | `tests/conftest.py`（`collect_ignore` 在这里决定哪些文件整份跳过） |
+
+### 报表块 × 出口速查
+
+哪个块在哪能看到，正本是 README 的[「报表块 × 出口」](README.md#报表块--出口哪个块在哪儿能看到)表。这里只列**最容易踩**的三条差异：
+
+| 维度 | 哪儿有 |
+| --- | --- |
+| `cache_probe` 挽回复盘 | **只有面板**（文本与 PNG 刻意不消费） |
+| `review` background_review | **只有面板**；`uf_png.py:306` 的 `_rv_ins` 算完没用（死变量） |
+| 技能调用频次 / 效率与健康 / 未命中归因 | 文本 + 面板 + **只有 tall 版 PNG**；`16:9` / `16:10` 宽版不画 |
+
+改渲染层之前先查这张表：把「只有面板」的块塞进 PNG 会撑高卡片，`test_layout_overflow.py` 会拦。
 
 三条边界：
 

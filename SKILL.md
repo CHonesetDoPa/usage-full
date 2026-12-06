@@ -58,21 +58,63 @@ scripts/usage_full.py --tz Europe/Berlin
 
 面板：dashboard 的 `/usage-details`，后端直接 import 同一份聚合，和命令不可能各算各的。
 
+## 报表里有哪几块
+
+| 块 | 回答什么问题 |
+| --- | --- |
+| 总计 / 消耗结构 / 按 Profile / 按类别 / 模型 / 时段 / 来源 | 钱花在谁身上、什么时段 |
+| 会话 Top N / 会话画像 | 哪几个会话最烧、一口气烧多深 |
+| 工具结果体量（按 Profile 也有一份） | token 被什么撑起来的 |
+| 缓存命中拆解 | 命中率、未命中摊在哪 |
+| **缓存未命中归因** | 未命中里多少是冷启动 / 中断 / 切模型 / 压缩后的 |
+| **技能调用频次** | 哪些技能在看、哪些在改、体量多少（来自 `tool_notes.py` 自己的账本） |
+| **常驻 prompt** | 每次调用都要重读的那一半有多重、窗口内涨跌 |
+| **单位产出** | 每轮 / 每小时 / 每次工具调用各多少 tokens |
+| **上下文健康** | p50/p90、≥100k 会话占比、压缩与 rewind |
+| **累计至今 + 月历** | 全历史、按月热力图、最烧与非缓存最多的日子 |
+| **缓存挽回复盘**（仅面板） | 96% 和 98% 差多少钱、那些未命中能不能改 |
+| **background_review / 异常判据**（仅面板） | 副模型的成本、今天是否异常 |
+
+加粗的是 2.x 新增的维度。**哪块在哪个出口能看到不一样**，见下节。
+
 ## 三个出口同一份数字
 
-`uf_data.build_report()` 是唯一聚合实现。文本、PNG、面板、`--json` 全部消费它 ——
-改口径只改 `uf_data.py` 一处，三边同时生效。这条是仓库的核心不变量，别破坏它。
+`uf_data` 里的聚合函数（`agg` / `group` / `io` / `share` / `prompt_stats` / `efficiency_stats` / `health_stats` …）
+是唯一算账实现。改口径只动这一层，四个出口同时生效。这条是仓库的核心不变量，别破坏它。
+
+**但四个出口的入口不一样**：面板 `/report` 和 `--json` 走 `build_report()`；纯文本走 `render_plain()`、
+PNG 走 `render_image()`，两者自己调聚合函数，**不碰 `build_report()`**。所以改 `build_report()`
+只影响面板和 `--json`（实测给 `build_report` 打必抛异常的桩，文本和 PNG 照常出内容）。
+
+## 哪些块只在某个出口（最容易写错的文档事实）
+
+| 维度 | 哪儿有 |
+| --- | --- |
+| `cache_probe` 缓存挽回复盘 | **只有面板**。文本与 PNG 刻意不消费 —— 报告要稳，诊断只在面板看 |
+| `review` background_review | **只有面板**（一行）；`uf_png.py:306` 的 `_rv_ins` 是死变量 |
+| `anomaly` 异常判据 | 面板一行；PNG 仅在 `flag=true` 时往顶部结论加一句；**文本不出** |
+| `attribution` 日内归属对照 | 面板 + 文本各一行；**PNG 不出** |
+| 技能调用频次 / 效率与健康 / 缓存未命中归因 | 文本 + 面板 + **只有 tall 版 PNG**；`16:9` / `16:10` 宽版不画这 3 张 |
+| 按 Profile / 按类别 | 文本有分区、面板有卡片；**PNG 两版都没这两张卡** |
+
+改渲染层前查这张表：把「只有面板」的块塞进 PNG 会撑高卡片，`test_layout_overflow.py` 会拦。
+README 里[「报表块 × 出口」](README.md#报表块--出口哪个块在哪儿能看到)是 29 个 `--json` 字段的完整正本。
 
 ## 改哪块
 
 | 想改什么 | 去哪 |
 | --- | --- |
-| 数字口径、归日、摊分 | `scripts/uf_data.py` |
+| 数字口径、归日、摊分 | `scripts/uf_data.py` 的聚合函数 |
+| 结构化报表字段（`--json` / 面板） | `scripts/uf_data.py` 的 `build_report()` |
 | 纯文本排版 | `scripts/uf_text.py` |
-| PNG 版式 / 配色 / 字号 | `scripts/uf_png.py` |
+| PNG 版式 / 配色 / 字号 / 卡片 | `scripts/uf_png.py`（tall 与宽版卡片集不同） |
 | 命令参数、CLI 入口 | `scripts/usage_full.py` |
-| 命令行为、图片投递、切图 | `__init__.py` |
-| 面板路由、缓存 | `dashboard/plugin_api.py` |
+| 命令行为、图片投递、切图、重试 | `__init__.py` |
+| 面板路由、参数校验、缓存 TTL | `dashboard/plugin_api.py` |
+| 面板界面卡片与开关 | `dashboard/dist/index.js` |
+| 技能调用频次的记账 | `tool_notes.py` |
+| 标题 / 落款 / 短句池 / 默认版式 / 时区 / 归属口径 | `local/config.json`（别改代码） |
+| 示例图 | `docs/make_screenshot.py` |
 
 ## 验证
 
@@ -88,6 +130,13 @@ python scripts/usage_full.py --days 1        # 最快确认数据源通
 
 - **总 tokens = 读（缓存读 + 未命中输入）+ 写（输出）**。只算 `input + output` 会少一个数量级。
 - **跨午夜的行必须摊分**：一行能记好几个小时，整行归起始日会把 17% 的 token 错记到前一天，所有「vs 昨日」结论跟着歪。默认 `--attrib split` 已摊；要跟账单对账才用 `session`。
+- **`--tz` 只换主脚本那份时区**：`uf_text` / `uf_png` 各自 `from uf_data import GMT8` 持有引用副本，
+  `usage_full.main()` 里 `globals()["GMT8"] = ZoneInfo(...)` 改不到它们 —— 实测 `--tz Pacific/Kiritimati`
+  之后文本标题仍是 `GMT+8`。要整体换时区用 `USAGE_FULL_TZ` 或本地 `"tz"`。
+- **本地 `"tz"` 压过 `USAGE_FULL_TZ`**（`uf_data._apply_local_tz()` 在 import 期执行），而 `attrib` 正好相反
+  （`--attrib` > `USAGE_FULL_ATTRIB` > 本地）。两条优先级不对称，别按「统一规则」推断。
+- **面板的过滤参数必须叫 `only`，不能叫 `profile`**：dashboard 的 `fetchJSON` 给每个插件请求自动附
+  `?profile=<active>`，接了就是静默缩成启动 profile，其它 profile 的 token 全消失。
 - **top-N 先分类再合并**，别先 `[:6]` 再合并「其他」—— 第 7 名往后会整条消失，头部和卡片对不上。
 - **面板出图必须和命令同路径**（先 `prepare_rows`，再把未摊分的行当参数传给渲染器）。跳过这一步，同一窗口面板和命令能差 38%。
 - **别用模块全局传状态**：面板路由在线程池里并发跑，全局会被别的请求覆盖。渲染入口都收 `raw_rows=` / `errors=` 参数。

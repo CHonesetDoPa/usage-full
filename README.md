@@ -4,6 +4,9 @@
 
 一条命令出两张账：**本会话实时块**（当前模型 / token / 上下文窗口 / 按类别的预估占用）+ **跨窗口聚合账单**（总量、按 Profile、按类别、按模型、按时段、工具结果体量、会话 Top N）。默认直接发一张 PNG 报表图，`plain` 出纯文本。
 
+聚合账单里还有几块「能让行为变」的维度：**缓存未命中归因**、**技能调用频次**、**常驻 prompt / 单位产出 / 上下文健康**（PNG 里合成一张「效率与健康」卡）、**累计月历**。
+不是每块都在每个出口出现 —— 哪块在文本、PNG、面板里能看到，见 [「报表块 × 出口」](#报表块--出口哪个块在哪儿能看到)，那张表是正本。
+
 ## 效果
 
 ![示例报表](docs/screenshot.png)
@@ -91,8 +94,10 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 | `profile NAME` | 只看一个 profile |
 | `wide` / `16:9` | 宽屏版式（`wide` = 16:10） |
 | `--json`（CLI） | 结构化报表，字段与 dashboard 面板完全同源 |
+| `--aspect tall\|16:9\|16:10`（CLI） | PNG 版式；默认取自本地配置 `"aspect"`，再缺则 `tall` |
+| `--theme dark\|light`（CLI） | PNG 配色；默认 `dark`（命令里的 `dark`/`light` 会覆盖并记住） |
 | `--attrib split\|session`（CLI） | 日内归属口径，见下节「跨午夜怎么归日」 |
-| `--tz NAME`（CLI） | 临时时区，等价于 `USAGE_FULL_TZ` |
+| `--tz NAME`（CLI） | 临时时区（**注意**：只换主脚本那份，文本/PNG 的标签仍按原时区，见「本地个性化」节） |
 | `dark` / `light`（`暗色` / `亮色`） | 配色，选过会记住 |
 | `help` | 打印帮助 |
 
@@ -181,18 +186,31 @@ cp -r local.example local && $EDITOR local/config.json
   "footer_note": "内部数据，勿外传",
   "font": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
   "quips_file": "local/quips.txt",
-  "aspect": "16:10"
+  "aspect": "16:10",
+  "tz": "Europe/Berlin",
+  "attrib": "session"
 }
 ```
 
-| 字段 | 作用 |
-| --- | --- |
-| `title` | 报表标题 / 图内标题（默认 `Hermes Token 用量`） |
-| `subtitle` | 纯文本报表标题下的一行副标题 |
-| `footer_note` | 页脚落款，拼在每日短句后面 |
-| `font` | 出图字体，等价于 `USAGE_DETAILS_FONT` |
-| `quips_file` | 页脚短句池，每行一条，`#` 注释；同一天固定取同一条 |
-| `aspect` | 默认版式：`tall` / `16:9` / `16:10`，非法值回落 `tall` |
+| 字段 | 作用 | 等价的环境变量 / 参数 |
+| --- | --- | --- |
+| `title` | 报表标题 / 图内标题（默认 `Hermes Token 用量`） | `USAGE_DETAILS_TITLE` |
+| `subtitle` | 纯文本报表标题下的一行副标题（**只在本文件里配**，没有对应环境变量） | — |
+| `footer_note` | 页脚落款，拼在每日短句后面 | — |
+| `font` | 出图字体 | `USAGE_DETAILS_FONT` |
+| `quips_file` | 页脚短句池，每行一条，`#` 注释；同一天固定取同一条 | `USAGE_DETAILS_GREETINGS` |
+| `aspect` | 默认版式：`tall` / `16:9` / `16:10`，非法值回落 `tall` | `--aspect` |
+| `tz` | IANA 时区名（空 = 跟 `USAGE_FULL_TZ` → 再空则 `Asia/Shanghai`）；日界线、时段分布、全部时间标签跟着走 | `USAGE_FULL_TZ`、`--tz` |
+| `attrib` | 日内归属口径：`split`（默认，按消息密度分摊）/ `session`（整行归 `first_seen` 那天） | `USAGE_FULL_ATTRIB`、`--attrib` |
+
+两条优先级不一样，别记反（`uf_data.py:138-151` 与 `:476-481`）：
+
+- `attrib`：**`--attrib` > `USAGE_FULL_ATTRIB` > 本地 `"attrib"` > `split`**。
+- `tz`：本地 `"tz"` 在模块 import 时就生效，**压过** `USAGE_FULL_TZ`；填了合法值后环境变量不再起作用。空串才轮到环境变量。
+
+`--tz` 目前只换掉了主脚本持有的那份时区：`uf_text` / `uf_png` 各自 `from uf_data import GMT8` 留了引用副本，
+文本与 PNG 里的「GMT+8」标签和日界仍按原时区走（实测 `--tz Pacific/Kiritimati` 之后标题还是 `GMT+8`）。
+要整体换时区，用本地 `"tz"` 或 `USAGE_FULL_TZ`，别用 `--tz`。
 
 配色不开放任意覆盖：只有 `dark` / `light` 两套预设，用 `/usagedetails dark` / `light`（或面板上的开关）切换，选过的会记住。这样对比度和可读性不会被某个颜色配歪。
 
@@ -208,19 +226,97 @@ brew install --cask font-noto-sans-sc  # macOS
 # 或者把任意 CJK TTF 丢到 $HERMES_HOME/fonts/NotoSansSC.ttf
 ```
 
+## 报表块 × 出口：哪个块在哪儿能看到
+
+同样的数字，四个出口露出的**块**并不一样。这张表是唯一的出处的正本 —— 想确认某个新维度到底在哪能看到，看这里。
+
+`--json` 有 29 个顶层字段（`python scripts/usage_full.py --days 1 --json | python -m json.tool` 可自行核对）。
+下表的「块」按人眼能看到的分区列，「面板卡片」和「PNG 卡片」写实际卡片标题。
+
+| `--json` 字段 | 含义 | 文本 | PNG（tall） | 面板 |
+| --- | --- | --- | --- | --- |
+| `generated_at` | 生成时刻 | — | — | 页脚「生成于 …」 |
+| `window` | `{kind, date, label, span}` 窗口描述 | 标题行 | 顶部副标题 | 顶部窗口标签 |
+| `profiles_known` | 发现到的 profile 名单 | — | — | — |
+| `profile` | 本次过滤到哪个 profile（空 = 全部） | — | 标题区 | — |
+| `limit` | Top N 取值 | 「Top N」标题 | 「Top N」标题 | 写死 8 |
+| `empty` | 窗口内无记录 | 整报表换一句提示 | — | 卡片内「窗口内无记录」 |
+| `quip` | 当日短句 | 页脚 | 页脚 | 页脚 |
+| `attribution` | `{mode, spread_total, session_total, diff}` 日内归属 | 【总计】下一行「整行归会话起始日 XX 对照」 | — | 效率与健康里「日内归属」一行 |
+| `totals` | 全量合计（调用/输入/输出/缓存/推理/总/非缓存） | 【总计】【消耗结构】 | KPI 六格 + 「模型 / 通道」 | 顶部总计 |
+| `structure` | 消耗结构占比（命中率、缓存/输入/输出占比等） | 【消耗结构】 | KPI「缓存命中率」 | 「近 7 天趋势」上方 |
+| `profiles` | 按 profile 聚合 | 【按 Profile】 | — | 按 Profile |
+| `categories` | 按类别聚合 | 【按类别】 | — | 按类别（与来源可切换） |
+| `models` | 按模型聚合 | 【模型 / 通道】 | 「模型 / 通道」 | 「模型 / 通道」 |
+| `hours` | 24 小时分布 | 【时段分布】 | 「时段分布」 | 「时段分布」 |
+| `miss_attribution` | **未命中归因**（按 task 分的 6+1 行） | 【缓存命中拆解】里一段 | 「缓存未命中归因」 | 缓存命中拆解 |
+| `cache` | 缓存命中拆解总量（命中/未命中/长会话） | 【缓存命中拆解】 | KPI「缓存命中率」 | 缓存命中拆解 |
+| `sources` | 按触发方式聚合 | 【按来源(触发方式)】 | 「按来源 × 类别」 | 按来源 × 类别 |
+| `sessions` | 会话 Top N（标题/调用/tokens/首末） | 【最烧的会话 Top N】 | 「最烧的会话 Top N」 | 最烧的会话 |
+| `session_stats` | 会话画像（平均调用/平均 tokens/峰值上下文/斜率） | 【会话画像】 | 「效率与健康」上下文一栏 | 会话画像 |
+| `trend` | 近 7 天序列 | 【近 7 天趋势】 | 「近 7 天 · 热痕」 | 近 7 天趋势 |
+| `tools` | 工具结果体量 | 【工具结果体量（messages 同窗口）】+ 【…（按 Profile）】 | 「工具结果体量」 | 工具结果体量 |
+| `skills` | **技能调用频次**（加载/改动/体量） | 【技能调用频次】 | 「技能调用频次」 | 技能调用频次 |
+| `prompt` | **常驻 prompt**（字符/估算 tok/版本/涨跌） | 【常驻 prompt】 | 「效率与健康」第一栏 | 效率与健康 |
+| `efficiency` | **单位产出**（每轮/每小时/每次工具/每会话） | 【单位产出】 | 「效率与健康」第二栏 | 效率与健康 |
+| `health` | **上下文健康**（p50/p90/≥100k/压缩/rewind） | 【上下文健康】 | 「效率与健康」第三栏 | 效率与健康 |
+| `cache_probe` | **缓存挽回复盘**（冷启动/中断后/切模型/压缩后） | **—** | **—** | 缓存命中拆解 →「挽回复盘」 |
+| `review` | `background_review` 成本 | **—** | **—**（`uf_png.py:306` 算了没画） | 效率与健康一行 |
+| `anomaly` | 异常判据（今日 vs 近 N 天 p90） | **—** | 仅 `flag=true` 时顶部结论加一句 | 效率与健康「异常判据」一行 |
+| `cumulative` | 累计至今 + 月历 + 最烧/非缓存 Top 3 | 【累计至今（全部记账）】 | 「累计至今」（含月历） | 累计至今 |
+
+### 出口差异汇总（三处只有面板 / 只有 PNG）
+
+| 维度 | 真实情况 |
+| --- | --- |
+| `cache_probe` 挽回复盘 | **只有面板**。文本与 PNG 刻意不消费它 —— 报告要稳，诊断只在面板看 |
+| `review` background_review | **只有面板**（一行）。PNG 里 `_rv_ins = review_budget(day)` 算完从未使用，文本不出 |
+| `attribution` 日内归属对照 | 面板一行 + 文本一行；**PNG 不出** |
+| `anomaly` 异常判据 | 面板一行；PNG 只在触发时往顶部结论加一句；**文本不出** |
+| `profiles` / `categories` / `profiles_known` | 文本有【按 Profile】【按类别】两个分区；**PNG 两版都没有这两张卡**；面板有 |
+
+PNG 只有 **tall** 版画了未命中归因 / 技能调用频次 / 效率与健康这三块。**wide**（`16:9`、`16:10`）7 张卡，不画这三块 ——
+想要全 10 块内容就出 tall。同一份 `build_report()` 的字段，wide 版少露一半，这是版式取舍不是数据缺失。
+
 ## Dashboard 面板
 
 `dashboard/` 是一块挂在 Hermes dashboard 上的面板（`/usage-details`），后端 `plugin_api.py` 直接调同一个 `scripts/usage_full.py` 的 `build_report()` 取数，不重复实现聚合，因此面板和命令不可能各算各的账。
 
 路由前缀取自插件的 `manifest.json` 的 `name`（`usage-full`），**不是**面板的 tab 路径：
 
-| 路由 | 作用 |
-| --- | --- |
-| `GET /api/plugins/usage-full/report?window=today\|7d\|30d\|all&limit=N` | 结构化报表（面板读的就是它） |
-| `GET /api/plugins/usage-full/image?window=…&theme=dark\|light&aspect=tall\|16:9\|16:10` | 就是那条 PNG |
-| `GET /api/plugins/usage-full/health` | 后端脚本路径 + 发现的 profile 列表 |
+| 路由 | 参数 | 作用 |
+| --- | --- | --- |
+| `GET /api/plugins/usage-full/report` | `window`（`today`\|`7d`\|`30d`\|`all`，默认 `today`）<br>`date`（`YYYY-MM-DD`，给了就**优先于** `window`）<br>`limit`（1–50，默认 5）<br>`only`（只统计这个 profile；默认跨全部） | 结构化报表（面板读的就是它）+ 附一个 `settings` 字段回传面板记着的 `theme`/`aspect` |
+| `GET /api/plugins/usage-full/image` | 上面四个 + `aspect`（`tall`\|`16:9`\|`16:10`，默认 `tall`）<br>`theme`（`dark`\|`light`，默认 `dark`） | 就是那条 PNG；非法 `aspect`/`theme` 直接 400 |
+| `GET /api/plugins/usage-full/health` | 无 | 后端脚本路径 + 发现的 profile 列表 + 当前窗口标签 |
 
-面板后端不再自己算账：`plugin_api._build_report` 只是转发，所以面板、文本、`--json` 三处是同一份 dict（以前是两份平行实现，改一处就漂）。
+### `only` 不能改名叫 `profile`（踩过的坑）
+
+面板的 `fetchJSON` 会给**每个**插件请求自动附上 `?profile=<active>`，用于它自己的路由/密钥作用域。
+所以参数一旦叫 `profile`，那个自动附上的值就会被当成过滤条件 —— 面板会静默缩成「只有启动 profile」，
+其它 profile（sub）那 80% 的 token 直接消失。代码注释在 `dashboard/plugin_api.py:265-267`，
+参数名必须保持 `only`。
+
+### 缓存与默认版式的不对称
+
+| 项 | 值 | 出处 |
+| --- | --- | --- |
+| 报表缓存 TTL | 45 秒 | `REPORT_TTL` |
+| 出图缓存 TTL | 180 秒 | `IMAGE_TTL` |
+| 出图文件保留 | 40 张 / 14 天，超出的按序删 | `_prune_cache(keep=40, max_age_days=14)` |
+
+TTL 存在的原因是面板会轮询：45 秒内同一个 `(窗口, date, limit, only, 版式, 配色)` 直接吃缓存，不重算账。
+
+**默认版式两边不同**：面板出图默认 `16:10`（`_read_choices()` 的默认值），Telegram 那边默认 `tall`
+（`__init__._remembered_aspect()` 返回空串 → 脚本默认）。但这个记忆是**共享**的：任何一侧点过一次，
+两边都跟那份记录走，所以差异只在「谁都没动过」时存在。
+
+面板后端不再自己算账：`plugin_api._build_report` 只是转发，所以面板与 `--json` 是同一份 dict（以前是两份平行实现，改一处就漂）。
+
+> **文本和 PNG 不走 `build_report()`。** 它们各自调 `load_rows()` + `prepare_rows()`，再由 `uf_text` / `uf_png`
+> 用同一批 `uf_data` 聚合函数（`agg` / `group` / `io` / `prompt_stats` / `efficiency_stats` / `health_stats` …）
+> 现算。所以「改口径只改一处就四边生效」只在**聚合函数**这一层成立，不在 `build_report()` 这一层 ——
+> 实测给 `build_report` 打上必抛异常的桩，文本和 PNG 照常出内容。
 
 ## 代码结构
 
@@ -236,8 +332,21 @@ brew install --cask font-noto-sans-sc  # macOS
 | `dashboard/` | 面板后端 `plugin_api.py` + 前端 `dist/`（无构建步骤，直接是产物） |
 | `tool_notes.py` | 技能调用频次的小账本（`post_tool_call` 钩子，fail-open） |
 
-`uf_data.build_report()` 是唯一聚合实现，文本 / PNG / 面板 / `--json` 全消费它 ——
-改口径只改一处，四边同时生效。渲染层只消费聚合结果，不算数；否则面板和命令会各算各的。
+`uf_data` 里的聚合函数（`agg` / `group` / `io` / `share` / `prompt_stats` / `efficiency_stats` / `health_stats` /
+`cache_probe` / `skill_calls` …）是唯一的算账实现，谁都不许在自己那层重算口径 —— 否则面板和命令会各算各的。
+
+但注意**四个出口的入口不一样**（实测）：
+
+| 出口 | 入口 | 消费 `build_report()`？ |
+| --- | --- | --- |
+| 面板 `/report` | `plugin_api._build_report` → `build_report()` | 是 |
+| `--json` | `usage_full.main()` → `build_report()` | 是 |
+| 纯文本 | `render_plain(rows, ...)` | **否**，自己调聚合函数 |
+| PNG | `render_image(rows, ...)` | **否**，自己调聚合函数 |
+
+所以「改口径只改一处」成立的前提是「改的是 `uf_data` 里的聚合函数」。改 `build_report()` 只影响面板和 `--json`。
+文本 / PNG 和 `build_report()` 之间没有自动的一致性保证 —— 有 `tests/test_dashboard_api.py` 做对账兜底，但没有
+「字段级」的等价测试。这是当前设计的已知取舍，不是疏漏。
 
 | 想改什么 | 去哪 |
 | --- | --- |
@@ -264,7 +373,7 @@ brew install --cask font-noto-sans-sc  # macOS
   起因是 no_agent cron 成功时会丢 stderr，某次「sendPhoto 失败回落 sendDocument」的原文就这样没了，
   只能靠 sha256 反推走的哪条通道。现在是先看日志，再怀疑网络。
 
-细节（切图尺寸、回落链、`sha256` 判定、`probe_sendphoto.py` 不发消息验通路）见
+细节（切图尺寸、回落链、`_handle(..., dry_run=True)` 出图不投递、`/health` 路由验通路）见
 [AGENTS.md](AGENTS.md) 与 `tests/test_upload_resilience.py`。
 
 ## 兼容性与限制

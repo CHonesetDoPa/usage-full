@@ -15,15 +15,25 @@ python -m pytest tests -q
 | 文件 | 钉住的东西 |
 | --- | --- |
 | `test_dimensions.py` | 报表维度契约：会话元数据、工具结果体量、时段、profile 汇总 |
+| `test_aggregation.py` | 聚合守恒门禁：每个维度的行合起来必须等于当天总量（防 `[:6]` 掐尾） |
+| `test_attribution.py` | 日界归属契约：`spread_rows()` 按消息密度分摊且总量守恒、与旧口径的对照自洽 |
+| `test_arg_validation.py` | 命令参数校验：坏参数回一句人话，不甩 traceback、不静默当成默认值 |
+| `test_cache_probe.py` | 缓存挽回复盘契约：四类事件（冷启动/中断后/切模型/压缩后）的归因关系与分母口径 |
+| `test_insights.py` | 新维度契约：常驻 prompt / 单位产出 / 上下文健康三块 |
+| `test_json_report.py` | `--json` 与面板共用的 `build_report()` 契约：维度之和 == 头部、趋势末日、分摊对照自洽 |
 | `test_profiles.py` | 多 profile 发现与合并（`profiles/*/state.db`），总数 = 各库之和 |
+| `test_concurrency.py` | 并发安全：渲染函数不依赖模块全局 `RAW_ROWS` / `PROFILE_ERRORS`，参数优先于全局 |
 | `test_image_report.py` | PNG 真出图（尺寸、无边、模式）与命令模式回归 |
 | `test_layout.py` | 版面几何门禁：任何文字不越过整图的左右留白 |
+| `test_layout_overflow.py` | 版面越界门禁：3 种版式 × 2 套配色，逐段文字对比所属卡片矩形 |
 | `test_aspect.py` | 竖版 / 16:9 / 16:10 三种版式的画布尺寸 |
+| `test_split_image.py` | Telegram photo 长边 2560 上限：长图按卡片间隙切开才不被压糊 |
+| `test_tool_panes.py` | 工具卡分栏规则：单 profile 通铺 / 2 个各一栏 / 超 2 个合「其他 profile」 |
 | `test_trend_window.py` | 近 7 天趋势的末日 = 窗口最后一天（PNG 与纯文本同口径） |
 | `test_local_config.py` | 本地个性化层：标题/副标题/落款/短句池/默认版式，坏 JSON 只警告 |
 | `test_cache_and_sync.py` | 缓存清理，以及「旧装法副本不许和仓库正本漂移」 |
-| `test_layout_overflow.py` | 版面越界门禁：3 种版式 × 2 套配色，逐段文字对比所属卡片矩形 |
 | `test_quip.py` | 页脚短句池的 emoji 清洗（默认打仓库自带示例池） |
+| `test_upload_resilience.py` | 投递韧性：域名失败兜底字面量 IP、读超时不重试、回落只补发没发出的页 |
 | `test_dashboard_api.py` | 面板后端与命令必须读同一个脚本，聚合能对上总数 |
 | `test_busy_path.py` | 忙碌态命令接管（需要能 import 到 Hermes 自己的 `hermes_cli`） |
 | `test_daily_entry.py` | 每日推送复用出图路径（需要本地有每日推送脚本，没有就跳过） |
