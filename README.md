@@ -27,13 +27,16 @@ hermes plugins install https://git.nekoc.cc/BittyHemmy/usage-full.git
 `.install-metadata.json`。**装完就有 `hermes plugins update usage-full`**（走 `git pull`，
 `local/` 保留）。
 
-装完做两件事：
+装完做三步：
 
 ```bash
-# 1. 体检（纯读：不建目录、不联网、不写文件）
+# 1. 启用（install 之后是 not enabled 状态）
+hermes plugins enable usage-full
+
+# 2. 体检（纯读：不建目录、不联网、不写文件）
 $HERMES_HOME/plugins/usage-full/install.sh --check --json
 
-# 2. 重启 Hermes 网关，然后私聊机器人发 /usagedetails 验证
+# 3. 重启 Hermes 网关，然后私聊机器人发 /usagedetails 验证
 ```
 
 如果目录已经存在但**不是**官方装的（例如自己 `git clone` 过来的），跑一次
@@ -42,6 +45,7 @@ $HERMES_HOME/plugins/usage-full/install.sh --check --json
 | 命令 | 作用 |
 | --- | --- |
 | `hermes plugins install <仓库地址>` | 安装（首次） |
+| `hermes plugins enable usage-full` | 启用（install 完是 not enabled） |
 | `hermes plugins update usage-full` | 升级（`git pull`，保留 `local/`） |
 | `hermes plugins adopt usage-full` | 把已存在的自建 clone 收编进 provenance |
 | `install.sh --check --json` | 只体检，不改文件 |

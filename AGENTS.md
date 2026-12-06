@@ -17,7 +17,7 @@ hermes plugins install https://git.nekoc.cc/BittyHemmy/usage-full.git
 
 | 现象 | 含义 | 下一步 |
 | --- | --- | --- |
-| 退出码 0，`✓ Installed` | 装好了 | 跑 `$HERMES_HOME/plugins/usage-full/install.sh --check --json`，看 `ok:true` |
+| 退出码 0，`✓ Installed` | 装好了，但**还没 enable** | `hermes plugins enable usage-full`，再跑体检 |
 | `Plugin '<name>' is already installed outside the catalog` … `is a link to` | `plugins/usage-full` 是软链 | `rm` 那个链接（**只删链接**），再重跑上面那条 |
 | `Plugin '<name>' already exists. Use force reinstall or run` … `plugins update` | 已经是实体目录（装过了） | `hermes plugins update usage-full`（升级）/ 什么都不做（已最新） |
 | `up to date` | 已装且最新 | 直接体检 |
@@ -58,9 +58,11 @@ hermes plugins install https://git.nekoc.cc/BittyHemmy/usage-full.git
 
 ## 装完必须做
 
-1. **重启 Hermes 网关**（或触发插件热重载）—— 插件不是装完就生效的。
-2. 冒烟：私聊机器人发 `/usagedetails`，应回一张 PNG；发 `/usagedetails plain` 应回纯文本。
-3. 群组/频道里发同一条会被拦下并回一句提示，这是预期行为。
+1. **`hermes plugins enable usage-full`** —— `hermes plugins install` 装完是 **not enabled** 状态，
+   不 enable 的话命令根本不会注册。`hermes plugins list` 里能看到这一列。
+2. **重启 Hermes 网关**（或触发插件热重载）—— 插件不是装完就生效的。
+3. 冒烟：私聊机器人发 `/usagedetails`，应回一张 PNG；发 `/usagedetails plain` 应回纯文本。
+4. 群组/频道里发同一条会被拦下并回一句提示，这是预期行为。
 
 ## 环境要求
 
