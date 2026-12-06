@@ -3,7 +3,7 @@ name: usage-full
 description: "Install, run, or extend the /usagedetails token report plugin."
 version: 1.0.0
 author: BittyHemmy
-license: MIT
+license: CC0-1.0
 platforms: [linux, macos]
 metadata:
   hermes:

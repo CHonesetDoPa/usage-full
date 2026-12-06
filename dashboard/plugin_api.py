@@ -1,7 +1,7 @@
 """usage-details dashboard plugin — backend routes, mounted at /api/plugins/usage-details/.
 
 Every number comes from the same module ``/usagedetails`` uses
-(``tools/usage-full-repo/scripts/usage_full.py``) — the aggregates are imported, never
+(``scripts/usage_full.py`` in this plugin) — the aggregates are imported, never
 re-implemented, so the panel and the Telegram report cannot drift. ``/report`` returns
 the structured payload the panel renders; ``/image`` returns the exact PNG report.
 
