@@ -3,7 +3,7 @@
   "label": "用量账本",
   "description": "/usagedetails 的 dashboard 面板：总计、Profile、类别、模型、时段、来源、会话画像、近 7 天趋势，外加一键出图（同一条 PNG 报表）。",
   "icon": "BarChart3",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "tab": {
     "path": "/usage-details",
     "position": "after:analytics"
