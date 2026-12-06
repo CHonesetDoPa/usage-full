@@ -27,7 +27,7 @@ python -m pytest tests -q
 | `test_layout.py` | 版面几何门禁：任何文字不越过整图的左右留白 |
 | `test_layout_overflow.py` | 版面越界门禁：3 种版式 × 2 套配色，逐段文字对比所属卡片矩形 |
 | `test_aspect.py` | 竖版 / 16:9 / 16:10 三种版式的画布尺寸 |
-| `test_split_image.py` | Telegram photo 长边 2560 上限：长图按卡片间隙切开才不被压糊 |
+| `test_split_image.py` | Telegram photo 长边 2560 上限：长图按卡片间隙切开才不被压糊，且不许留残片页 |
 | `test_tool_panes.py` | 工具卡分栏规则：单 profile 通铺 / 2 个各一栏 / 超 2 个合「其他 profile」 |
 | `test_trend_window.py` | 近 7 天趋势的末日 = 窗口最后一天（PNG 与纯文本同口径） |
 | `test_local_config.py` | 本地个性化层：标题/副标题/落款/短句池/默认版式，坏 JSON 只警告 |

@@ -75,3 +75,53 @@ def test_original_file_is_kept(tmp_path):
     parts = mod._split_long_png(str(p))
     assert len(parts) >= 2
     assert p.read_bytes() == before, "原图被改写了"
+
+
+def test_no_sliver_page(tmp_path):
+    """不许出现「只剩几像素背景」的残片页（2026-12-07 的空白第三张）。
+
+    老算法贪最靠后的间隙：2200×4684 一刀 2105、二刀 4665，尾巴 19px 纯背景被 Telegram
+    以 PHOTO_INVALID_DIMENSIONS 打回。这里对一组「余数正好很小」的高度逐个验证。
+    """
+    mod = _plugin()
+    for height in (2561, 2600, 4684, 5000, 5121, 6000, 7681, 9000):
+        p = _tall(tmp_path, height)
+        parts = mod._split_long_png(str(p))
+        assert len(parts) >= 2, (height, parts)
+        heights = []
+        for q in parts:
+            with Image.open(q) as im:
+                heights.append(im.size[1])
+                ratio = max(im.size) / min(im.size)
+                assert ratio <= 20, f"h={height} {q} 宽高比 1:{ratio:.1f} 会被打回"
+        assert sum(heights) == height, f"h={height} 像素不守恒 {heights}"
+        assert min(heights) >= mod.MIN_PAGE, f"h={height} 出残片页 {heights}"
+        assert max(heights) <= 2560, f"h={height} 有页超长 {heights}"
+
+
+def test_pages_stay_balanced(tmp_path):
+    """页数按 ceil(高/2560) 起算，然后只许为了切在间隙里多加页 —— 不许贪成一张巨长一张残片。"""
+    mod = _plugin()
+    p = _tall(tmp_path, 4684)
+    parts = mod._split_long_png(str(p))
+    heights = []
+    for q in parts:
+        with Image.open(q) as im:
+            heights.append(im.size[1])
+    assert sum(heights) == 4684
+    assert len(heights) <= 4, f"页数失控 {heights}"
+    assert min(heights) >= 4684 / len(heights) * 0.7, f"严重失衡 {heights}"
+
+
+def test_blank_rows_still_split_without_gaps(tmp_path):
+    """整张没有卡片间隙（纯色长图）时硬切，也不许留残片。"""
+    mod = _plugin()
+    p = tmp_path / "solid.png"
+    Image.new("RGB", (2200, 4684), BG).save(p)
+    parts = mod._split_long_png(str(p))
+    heights = []
+    for q in parts:
+        with Image.open(q) as im:
+            heights.append(im.size[1])
+    assert sum(heights) == 4684, heights
+    assert min(heights) >= mod.MIN_PAGE, heights

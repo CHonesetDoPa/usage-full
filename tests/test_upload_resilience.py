@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 PLUGIN_SCRIPT = Path(__file__).resolve().parents[1] / "__init__.py"
 
 
@@ -142,6 +144,52 @@ class PhotoFallbackTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("2/3", detail)
         self.assertEqual(pending, parts[1:], "已经发出去的 p1 不能重复投递")
+
+    def test_good_photo_never_goes_as_document(self):
+        """尺寸合格的页一律走 sendPhoto —— 不许因为新加的闸门把正常图降级成文件。"""
+        p = Path(self.tmp.name) / "usage-x-p1.png"
+        Image.new("RGB", (2200, 1400), (13, 17, 24)).save(p)
+        sent = []
+
+        def fake_send(token, chat_id, thread_id, path, as_document=True, caption=""):
+            sent.append(as_document)
+            return True, ""
+
+        with patch.object(plugin, "_split_long_png", lambda path, max_side=2560: [str(p)]), \
+             patch.object(plugin, "_send_image", fake_send):
+            ok, _, pending = plugin._send_photo_split("tok", "-100", "77", str(p))
+        self.assertTrue(ok)
+        self.assertEqual(sent, [False], "2200×1400 合格，不该当 document 发")
+        self.assertEqual(pending, [])
+
+    def test_sliver_page_downgrades_to_document_instead_of_failing(self):
+        """残片页（19px 高，宽高比 115:1）不发 sendPhoto，直接当 document 发 —— 不许再出空白图。"""
+        good = Path(self.tmp.name) / "usage-x-p1.png"
+        sliver = Path(self.tmp.name) / "usage-x-p2.png"
+        Image.new("RGB", (2200, 1400), (13, 17, 24)).save(good)
+        Image.new("RGB", (2200, 19), (13, 17, 24)).save(sliver)
+        sent = []
+
+        def fake_send(token, chat_id, thread_id, path, as_document=True, caption=""):
+            sent.append((Path(path).name, as_document))
+            return True, ""
+
+        with patch.object(plugin, "_split_long_png",
+                          lambda path, max_side=2560: [str(good), str(sliver)]), \
+             patch.object(plugin, "_send_image", fake_send):
+            ok, detail, pending = plugin._send_photo_split("tok", "-100", "77", str(good))
+        self.assertTrue(ok, detail)
+        self.assertEqual(sent, [("usage-x-p1.png", False), ("usage-x-p2.png", True)],
+                         "残片页必须转 document，合格的页仍走 photo")
+
+    def test_photo_ok_rejects_telegram_limits(self):
+        """三条硬规则各测一遍：长边 >2560、宽高比 >20、宽+高 >10000。"""
+        cases = [((2200, 2561), False), ((2200, 19), False), ((9000, 1500), False),
+                 ((2200, 2560), True), ((2200, 110), True), ((2200, 1400), True)]
+        for (w, h), want in cases:
+            p = Path(self.tmp.name) / f"probe-{w}x{h}.png"
+            Image.new("RGB", (w, h), (13, 17, 24)).save(p)
+            self.assertIs(plugin._photo_ok(str(p)), want, f"{w}×{h} 判断错了")
 
     def test_handler_sends_pending_pages_as_documents(self):
         image = Path(self.tmp.name) / "usage-2026-11-23-000027.png"

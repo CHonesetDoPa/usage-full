@@ -367,7 +367,7 @@ def _split_long_png(path: str, max_side: int = 2560) -> list[str]:
     """Telegram photo 通道长边硬顶 2560：超长的长图按「整行背景色」切开，保住原分辨率。
 
     背景：图片以 photo 形式发送时，Telegram 保留的最大副本是长边 2560、并且会重编码成
-    JPEG。2200×4629 的竖版报表被压到 1216×2560，宽度砍掉 45%，小字就糊了。切成两张
+    JPEG。2200×4629 的竖版报表被压到 1216×2560（宽度砍 45%），小字就糊了。切成两张
     2200×2368 / 2200×2269 之后长边都 ≤2560，不再缩放。
 
     切点只落在「整行都是背景色」的卡片间隙里，不会切断卡片；找不到间隙时退回硬切。
@@ -391,19 +391,14 @@ def _split_long_png(path: str, max_side: int = 2560) -> list[str]:
     probe = rgb.resize((16, height), resample)
     raw = probe.get_flattened_data() if hasattr(probe, "get_flattened_data") else probe.getdata()
     data = list(raw)  # type: ignore[arg-type]  # Pillow 的标注不准，运行时可迭代
-    blank = []
+    blank = set()
     for y in range(height):
         row = data[y * 16:(y + 1) * 16]
         if all(abs(px[0] - bg[0]) <= 2 and abs(px[1] - bg[1]) <= 2 and abs(px[2] - bg[2]) <= 2
                for px in row):
-            blank.append(y)
+            blank.add(y)
 
-    cuts = [0]
-    while height - cuts[-1] > max_side:
-        lo, hi = cuts[-1] + max_side // 2, cuts[-1] + max_side
-        cand = [y for y in blank if lo <= y <= hi]
-        cuts.append(cand[-1] if cand else hi)      # 优先切在卡片间隙，没间隙才硬切
-    cuts.append(height)
+    cuts = _plan_cuts(blank, height, max_side)
 
     stem, ext = os.path.splitext(path)
     parts = []
@@ -415,6 +410,76 @@ def _split_long_png(path: str, max_side: int = 2560) -> list[str]:
         rgb.crop((0, y0, width, y1)).save(out, "PNG", optimize=True)
         parts.append(out)
     return parts or [path]
+
+
+MIN_PAGE = 320        # 一页至少这么高：再矮的残片 Telegram 会以 20:1 宽高比打回
+
+
+def _photo_ok(path: str, max_side: int = 2560) -> bool:
+    """这张图能不能走 sendPhoto：长边 ≤2560、宽高比 ≤20、宽+高 ≤10000。
+
+    三条都是 Bot API 的硬规则，破一条就 ``PHOTO_INVALID_DIMENSIONS``。量不出尺寸时返回
+    True —— 宁可让 Telegram 骂一句、走现有的 sendDocument 回落，也不要因为读不到图就把
+    正常的图降级成文件。
+    """
+    try:
+        if not _ensure_pillow_now():
+            return True
+        from PIL import Image
+
+        with Image.open(path) as im:
+            w, h = im.size
+    except Exception as exc:
+        logger.debug("usagedetails: 量不到 %s 的尺寸：%s", path, exc)
+        return True
+    if w + h > 10000:
+        return False
+    return max(w, h) <= max_side and max(w, h) / max(1, min(w, h)) <= 20
+
+
+def _plan_cuts(blank: set, height: int, max_side: int) -> list[int]:
+    """算切点：**先定页数、按等分找卡片间隙**，绝不贪到最远（贪心会留残片）。
+
+    2026-12-07 的坑：老实现每刀都取「还放得下的最靠后一条间隙」，2200×4684 的图第一刀
+    落在 y=2105，剩 2579 仍超 2560，第二刀只好切到 4665 —— 尾巴只剩 19px 纯背景，
+    19:2200 宽高比 115:1 被 Telegram 以 ``PHOTO_INVALID_DIMENSIONS`` 打回，用户端看到
+    一张空白图。现在页数按 ``ceil(高/2560)`` 定，切点向等分位置靠，每页都不低于
+    ``MIN_PAGE``；间隙落在窗口外时才硬切，且硬切点也贴着等分位置。
+    """
+    pages = -(-height // max_side)                   # 向上取整
+    for _ in range(8):                               # 实在放不下就加页，最多 8 次
+        cuts = [0]
+        for i in range(1, pages):
+            prev = cuts[-1]
+            ideal = round(height * i / pages)
+            lo = max(prev + MIN_PAGE, ideal - max_side // 2)
+            hi = min(prev + max_side, ideal + max_side // 2, height - (pages - i) * MIN_PAGE)
+            if hi < lo:
+                break
+            cand = [y for y in blank if lo <= y <= hi]
+            if cand:
+                cut = _gap_center(blank, min(cand, key=lambda v: abs(v - ideal)), lo, hi)
+            else:
+                cut = min(max(ideal, lo), hi)        # 没间隙就在等分处硬切
+            cuts.append(cut)
+        cuts.append(height)
+        spans = [cuts[i + 1] - cuts[i] for i in range(len(cuts) - 1)]
+        if len(cuts) == pages + 1 and min(spans) >= MIN_PAGE and max(spans) <= max_side:
+            return cuts
+        pages += 1
+    # 兜底：等分硬切（宁可切断卡片，也不留会被打回的残片）
+    return [round(height * i / pages) for i in range(pages + 1)]
+
+
+def _gap_center(blank: set, y: int, lo: int, hi: int) -> int:
+    """``y`` 所在那段连续背景行的中点，夹在 ``[lo, hi]`` 里。"""
+    top = y
+    while top - 1 in blank and top - 1 >= lo:
+        top -= 1
+    bottom = y
+    while bottom + 1 in blank and bottom + 1 <= hi:
+        bottom += 1
+    return min(max((top + bottom) // 2, lo), hi)
 
 
 def _page_number(path: str, default: int = 1) -> int:
@@ -439,13 +504,23 @@ def _send_photo_split(token: str, chat_id: str, thread_id: str, path: str,
         _upload_log(f"切图失败，回落单张：{exc}")
         parts = [path]
     total = len(parts)
-    for i, part in enumerate(parts):
+    safe = []                                    # 尺寸过不了 photo 通道的，直接用 document 发
+    for part in parts:
+        if _photo_ok(part):
+            safe.append((part, False))
+        else:
+            logger.warning("usagedetails: %s 尺寸过不了 photo 通道，改 document 投递",
+                           os.path.basename(part))
+            _upload_log(f"尺寸不合格改 document：{os.path.basename(part)}")
+            safe.append((part, True))
+    for i, (part, as_document) in enumerate(safe):
         caption = "" if total == 1 else (f"{i + 1}/{total}" + ("（续）" if i else ""))
-        ok, detail = _send_image(token, chat_id, thread_id, part, as_document=False,
+        ok, detail = _send_image(token, chat_id, thread_id, part, as_document=as_document,
                                  caption=caption)
         if not ok:
-            return False, f"第 {i + 1}/{total} 张失败：{detail}", parts[i:]
-        _upload_log(f"sendPhoto 成功 {i + 1}/{total} chat={chat_id} "
+            return False, f"第 {i + 1}/{total} 张失败：{detail}", [p for p, _ in safe[i:]]
+        _upload_log(f"send{'Document' if as_document else 'Photo'} 成功 "
+                    f"{i + 1}/{total} chat={chat_id} "
                     f"thread={thread_id or '-'} {os.path.basename(part)}")
     return True, "", []
 
