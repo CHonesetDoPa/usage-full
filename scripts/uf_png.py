@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar as _cal
 import os
+import sys
 from datetime import datetime, timedelta
 
 import uf_data
@@ -58,8 +59,13 @@ from uf_data import (
 
 
 # --------------------------------------------------------------------------
-# 字体：CJK 字形覆盖是硬要求，按序找第一个存在的候选；USAGE_DETAILS_FONT 或本地
-# 配置 font 可指定单个 TTF/OTF/TTC；都没有时退回 Pillow 内置位图字体。
+# 字体与 Pillow：CJK 字形覆盖是硬要求。
+#
+# 查找顺序：USAGE_DETAILS_FONT → 本地配置 font → 常见系统路径。
+# **「文件存在」不等于「能用」**：DejaVu 这类只有西文的字体在几乎所有 Linux 上都在，
+# 拿它渲染中文只会得到一屏豆腐块，看着像成功了。所以候选必须过 CJK 字形校验
+# （cmap 里真有这两个汉字），一个都没有才去自愈下载（uf_assets）。
+# 自愈只在**下载失败**时才认输 —— 绝不因为「缺字形」就画一张空框图出去。
 
 _FONT_CANDIDATES = (
     os.environ.get("USAGE_DETAILS_FONT", ""),
@@ -78,17 +84,116 @@ _FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 )
 
+_FONT_CACHE: list = []   # [path]；命中后不再全表扫（每次 render 扫 14 条 × isfile 不必）
+
+
+def _cjk_ok(path: str) -> bool:
+    """这个字体真有中文字形吗（不是「文件在」也不是「render 得出来」）。"""
+    try:
+        import uf_assets
+    except Exception:
+        return True   # 拿不到校验模块时按「有」处理，保持旧行为
+    return uf_assets.has_cjk(path)
 
 
 def _font_path() -> str:
-    """返回第一个存在的字体路径；一个都没有就返回空串（由调用方回落 load_default）。"""
+    """第一个**真有 CJK 字形**的候选；一个都没有才去自愈下载。
+
+    返回空串 = 没有任何可用的中文来源（上游据此回落纯文本，绝不画空框图）。
+    """
+    if _FONT_CACHE:
+        return _FONT_CACHE[0]
+    found = ""
     for cand in _FONT_CANDIDATES:
         if not cand:
             continue
         path = os.path.expanduser(cand)
-        if os.path.isfile(path):
-            return path
-    return ""
+        if os.path.isfile(path) and _cjk_ok(path):
+            found = path
+            break
+    if not found:
+        # 候选表全空 / 全无 CJK 字形 → 去下（DejaVu 在这条路里排最后，
+        # 所以「有字体但没中文」会一路走到这里，不会被当成成功）。
+        try:
+            import uf_assets
+            found = uf_assets.ensure_font()
+        except Exception:
+            found = ""
+    _FONT_CACHE[:] = [found]
+    return found
+
+
+def _reset_font_cache() -> None:
+    """测试用：清掉 memo（改环境变量 / 候选表之后要重算）。"""
+    _FONT_CACHE.clear()
+
+
+def _make_font(ImageFont, size: int, bold: bool = False):
+    """两版渲染共用的字体构造：主字体优先，缺字才用 DejaVu 补西文。
+
+    以前 tall / wide 各内嵌一份六行回落链，改一次要改两处。
+    """
+    paths = [_font_path()]
+    if bold:
+        paths.append("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+    paths.append("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    for p in paths:
+        if not p:
+            continue
+        try:
+            return ImageFont.truetype(p, size=size, index=0)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def _ensure_pillow() -> bool:
+    """保证 `from PIL import ...` 能用：缺就去 `pylibs/` 拿一份并注入 sys.path。
+
+    必须在**每个进程**里各做一次 —— 网关进程（dashboard 出图、切图）和报表子进程
+    是两套 sys.path，磁盘上的资产共用，注入不共用。
+
+    返回 True 表示现在可以 import PIL。
+    """
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        return True
+    try:
+        import uf_assets
+        libs = uf_assets.ensure_pillow()
+    except Exception:
+        return False
+    if libs and libs not in sys.path:
+        sys.path.insert(0, libs)
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+class NoCjkFont(RuntimeError):
+    """没有可用中文字体，且自愈也失败 —— 出图会全成空框，宁可失败也别画。"""
+
+
+def _require_font() -> str:
+    """出图前的硬闸：拿不到 CJK 字体就抛，让上层回落纯文本。
+
+    为什么不「照样画一张带空框的图」：那种图看着像成功了，中文全是 □，
+    读的人只会以为报表坏了，还查不出原因（实测就是这个形态）。
+    """
+    path = _font_path()
+    if not path:
+        raise NoCjkFont(
+            "没有可用的中文字体，且自动下载失败（无网 / 源不可达）。"
+            "可手动设置 USAGE_DETAILS_FONT 指向一个含中文的 TTF/OTF，或检查网络后重试。"
+        )
+    return path
+
+
 
 
 
@@ -141,8 +246,10 @@ def theme_of(args) -> dict:
 def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     """Render the existing aggregates as one deterministic PNG report."""
     _raw_all = raw_rows if raw_rows is not None else RAW_ROWS
+    _ensure_pillow()
     from PIL import Image, ImageDraw, ImageFont
 
+    _require_font()   # 没有中文字体就别画（画出来全是空框，比失败更难查）
     lo, hi, label = window(args)
     day = [r for r in rows if lo <= r[0] < hi]
     # 画布与字号：W 2200（够宽才能少截断、长宽比降下来 Telegram 预览才不被压窄），
@@ -153,19 +260,9 @@ def render_image(rows, all_rows, args, path: str, raw_rows=None) -> str:
     BG, PANEL, LINE = TH["bg"], TH["panel"], TH["line"]
     INK, MUTED, DIM = TH["ink"], TH["muted"], TH["dim"]
     AMBER, GREEN, BLUE = TH["amber"], TH["green"], TH["blue"]
-    font_path = _font_path()  # CJK 主字体：本地配置 / 系统字体按序找
 
     def font(size, bold=False):
-        paths = [font_path]
-        if bold:
-            paths += ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
-        paths += ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-        for p in paths:
-            try:
-                return ImageFont.truetype(p, size=size, index=0)
-            except OSError:
-                pass
-        return ImageFont.load_default()
+        return _make_font(ImageFont, size, bold=bold)
 
     f_title, f_section = font(60, True), font(36, True)
     f_label, f_body, f_small = font(26), font(29), font(22)
@@ -825,8 +922,10 @@ ASPECTS = {"tall": None, "16:9": 1440, "16:10": 1600}
 def _render_wide(_rows, all_rows, args, path: str, day, label: str, raw_rows=None) -> str:
     """宽屏版：宽度 2560，高度锁死（16:9 → 1440，16:10 → 1600）。"""
     _raw_all = raw_rows if raw_rows is not None else RAW_ROWS
+    _ensure_pillow()
     from PIL import Image, ImageDraw, ImageFont
 
+    _require_font()
     aspect = getattr(args, "aspect", "tall")
     W = 2560
     H = ASPECTS.get(aspect) or 1440
@@ -837,19 +936,9 @@ def _render_wide(_rows, all_rows, args, path: str, day, label: str, raw_rows=Non
     BG, PANEL, LINE = TH["bg"], TH["panel"], TH["line"]
     INK, MUTED, DIM = TH["ink"], TH["muted"], TH["dim"]
     AMBER, GREEN, BLUE = TH["amber"], TH["green"], TH["blue"]
-    font_path = _font_path()
 
     def font(size, bold=False):
-        paths = [font_path]
-        if bold:
-            paths += ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
-        paths += ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-        for p in paths:
-            try:
-                return ImageFont.truetype(p, size=size, index=0)
-            except OSError:
-                pass
-        return ImageFont.load_default()
+        return _make_font(ImageFont, size, bold=bold)
 
     def px(base: float) -> int:
         """按 S 缩放字号，最小 10px。"""

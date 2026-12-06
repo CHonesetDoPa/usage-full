@@ -49,6 +49,38 @@ def _hermes_home() -> Path:
 HERMES_HOME = _hermes_home()
 
 
+def _ensure_pillow_now() -> bool:
+    """网关进程内保证 `from PIL import` 可用（缺则从自愈目录注入 `sys.path`）。
+
+    为什么不能只靠报表子进程那份：切图（`_split_long_png`）跑在**网关进程**里，
+    子进程的 `sys.path` 注入对它没有任何影响。两边共用磁盘上的 `pylibs/`，
+    但注入必须各做一次。
+    """
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        return True
+    scripts = PLUGIN_DIR / "scripts"
+    if scripts.is_dir() and str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    try:
+        import uf_assets
+        libs = uf_assets.ensure_pillow()
+    except Exception as exc:  # noqa: BLE001 —— 尽力而为，失败就返回 False
+        logger.warning("usagedetails: 自动准备 Pillow 失败：%s", exc)
+        return False
+    if libs and libs not in sys.path:
+        sys.path.insert(0, libs)
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        logger.warning("usagedetails: 仍无法 import PIL（自愈未生效），切图跳过")
+        return False
+    return True
+
+
 def _resolve_script() -> Path:
     """报表后端脚本，按序取第一个存在的：
 
@@ -343,6 +375,10 @@ def _split_long_png(path: str, max_side: int = 2560) -> list[str]:
     切点只落在「整行都是背景色」的卡片间隙里，不会切断卡片；找不到间隙时退回硬切。
     返回切好的文件路径列表（不需要切时返回 [path]，原图保留不动）。
     """
+    # 这一层跑在**网关进程**里，和报表子进程是两套 sys.path：资产在磁盘上共用，
+    # 但 sys.path 注入不共用，必须在这里各自补一次。
+    if not _ensure_pillow_now():
+        return [path]   # 没有 Pillow 就原图直发，别让切图把整条链路带崩
     from PIL import Image
 
     with Image.open(path) as im:
@@ -638,6 +674,10 @@ def _handle(raw_args: str = "", target: tuple | None = None, live_block: str = "
             image_path = os.path.join(HERMES_HOME, "cache", "usage", f"usage-{slug}-{datetime.now(GMT8):%H%M%S}.png")
             generated = _run_report([*script_args, "--image", image_path], live_block)
             if generated.startswith("usagedetails:") or not os.path.isfile(generated):
+                # 以前这里一声不响地回落纯文本：用户拿到一坨文字，日志里一行提示都没有，
+                # 事后完全查不出为什么没出图（缺 Pillow / 缺字体 / 下载失败都长这样）。
+                logger.warning("usagedetails: 出图失败，回落纯文本：%s",
+                               generated[:300] if generated else "未生成文件")
                 return plain_report()
             if dry_run:
                 return generated

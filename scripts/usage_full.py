@@ -134,7 +134,12 @@ def main() -> None:
                 slug = datetime.now(uf_data.GMT8).strftime("%Y-%m-%d")
             path = os.path.join(HERE, "cache", "usage", f"usage-{slug}-{datetime.now(uf_data.GMT8):%H%M%S}.png")
         prune_png_cache(os.path.dirname(os.path.abspath(path)))
-        print(render_image(rows, rows, args, path, raw_rows=raw))
+        try:
+            print(render_image(rows, rows, args, path, raw_rows=raw))
+        except uf_png.NoCjkFont as exc:
+            # 退出码 3 = 「画不出来但环境能跑」，让上层区分「环境坏了」和「没中文字体」
+            print(f"[usage-full] 出图中止：{exc}", file=sys.stderr)
+            raise SystemExit(3) from None
         return
     print(render_plain(rows, rows, args, raw_rows=raw))
 
