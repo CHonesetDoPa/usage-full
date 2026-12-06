@@ -5,7 +5,7 @@
 ## 一句话安装
 
 ```bash
-git clone https://git.nekoc.cc/BittyHemmy/usage-full.git
+git clone <仓库地址>
 cd usage-full && ./install.sh            # 软链到 $HERMES_HOME/plugins/usage-full，自带体检和冒烟
 ```
 
@@ -21,7 +21,7 @@ cd usage-full && ./install.sh            # 软链到 $HERMES_HOME/plugins/usage-
 `--json` 输出示例：
 
 ```json
-{"ok":true,"dest":"/opt/data/plugins/usage-full","mode":"link","repo":"/opt/data/plugins/usage-full","smoke_ok":true,"problems":[]}
+{"ok":true,"dest":"/home/you/.hermes/plugins/usage-full","mode":"link","repo":"/home/you/.hermes/plugins/usage-full","smoke_ok":true,"problems":[]}
 ```
 
 ## 装完必须做

@@ -10,6 +10,8 @@
 
 同一份数据还有一块 dashboard 面板（`/usage-details`）：总计、Profile、类别、模型、时段、来源、会话画像、近 7 天趋势，外加一键出图——数字与命令完全同源。
 
+面板的「缓存命中拆解」里还多一段命令和 PNG 都不出的**挽回复盘**（见下节「缓存挽回复盘」）。
+
 ## 安装
 
 一条命令（体检 + 安装 + 冒烟，非交互、可重复执行）：
@@ -114,6 +116,23 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 
 三块都只用本机 state.db，缺表时整块消失（不降级成一格占位）。
 
+### 缓存挽回复盘（只在面板）
+
+命中率本身回答不了「还能不能省」：96% 和 98% 在账单上差多少，取决于**未命中摊在哪类事件里**、
+那些事件能不能改。所以面板在「缓存命中拆解」末尾多给四行，分母统一是本窗口的未命中 input：
+
+| 行 | 含义 |
+| --- | --- |
+| 冷启动 | 缓存读为 0 的行 —— 从零重付一次常驻上下文（新会话首行、缓存过期） |
+| 中断后 | 会话内相邻行隔 ≥30 分钟的会话数，以及它们带来的未命中占比 |
+| 切模型 | 同一会话中途换模型的会话数；只记切换后第一行的未命中（跨缓存域，前面的缓存全废） |
+| 压缩后 | 发生过压缩的会话，其主链路未命中占比 + 命中率 vs 干净会话 |
+
+数据形状是 `build_report()["cache_probe"]`（`{miss_total, calls, sessions, cold, gap, switch, compact}`），
+面板前端直接渲染。**文本与 PNG 刻意不消费它**：报告要稳，这类诊断只在面板看。
+
+只喂窗口内的原始行——摊分过的行没有真实首末时刻，间隔会算成 0。
+
 ### 跨午夜怎么归日
 
 `session_model_usage` 是「会话 × 模型 × 类别」的聚合行，一行可能从 23:15 跑到次日 00:22。
@@ -135,7 +154,8 @@ scripts/usage_full.py --tz Europe/Berlin      # 临时换时区
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `HERMES_HOME` | `~/.hermes` | Hermes 数据目录，脚本从它的 `state.db` 读账 |
-| `USAGE_FULL_SCRIPT` | 插件内 `scripts/usage_full.py` | 报表后端脚本路径（有 `$HERMES_HOME/scripts/` 的旧装法时会优先用那份） |
+| `USAGE_FULL_SCRIPT` | 插件内 `scripts/usage_full.py` | 报表后端脚本路径（有 `$HERMES_HOME/scripts/` 的旧装法时会回落用那份） |
+| `USAGE_DETAILS_LIVE_BLOCK` | 空 | 网关插件拼好的「本会话实时」块；脚本是独立进程看不到 agent，只能由插件注入。设了才会拼在报表最前面 |
 | `USAGE_DETAILS_TITLE` | `Hermes Token 用量` | 报表标题 / 图内标题 |
 | `USAGE_DETAILS_FONT` | 自动探测 | 出图字体（TTF/OTF/TTC） |
 | `USAGE_DETAILS_GREETINGS` | 空 | 页脚短句池文件，每行一条，`#` 开头为注释；留空用内置几条 |
@@ -190,25 +210,31 @@ brew install --cask font-noto-sans-sc  # macOS
 
 ## Dashboard 面板
 
-`dashboard/` 是一块挂在 Hermes dashboard 上的面板（`/usage-details`），后端 `plugin_api.py` 直接 import 同一个 `scripts/usage_full.py` 取数，不重复实现聚合，因此面板和命令不可能各算各的账。路由：
+`dashboard/` 是一块挂在 Hermes dashboard 上的面板（`/usage-details`），后端 `plugin_api.py` 直接调同一个 `scripts/usage_full.py` 的 `build_report()` 取数，不重复实现聚合，因此面板和命令不可能各算各的账。
 
-- `GET /api/plugins/usage-details/report?window=today|7d|all&limit=N`
-- `GET /api/plugins/usage-details/image?window=...` —— 就是那条 PNG
-- `GET /api/plugins/usage-details/health`
+路由前缀取自插件的 `manifest.json` 的 `name`（`usage-full`），**不是**面板的 tab 路径：
 
-面板后端不再自己算账：`plugin_api._build_report` 直接调 `scripts/usage_full.py` 的
-`build_report()`，所以面板、文本、`--json` 三处是同一份 dict（以前是两份平行实现，改一处就漂）。
+| 路由 | 作用 |
+| --- | --- |
+| `GET /api/plugins/usage-full/report?window=today\|7d\|30d\|all&limit=N` | 结构化报表（面板读的就是它） |
+| `GET /api/plugins/usage-full/image?window=…&theme=dark\|light&aspect=tall\|16:9\|16:10` | 就是那条 PNG |
+| `GET /api/plugins/usage-full/health` | 后端脚本路径 + 发现的 profile 列表 |
+
+面板后端不再自己算账：`plugin_api._build_report` 只是转发，所以面板、文本、`--json` 三处是同一份 dict（以前是两份平行实现，改一处就漂）。
 
 ## 代码结构
 
-四个文件，按「算 / 画 / 传」切开：
+按「算 / 画 / 传」切开，聚合只有一份实现：
 
 | 文件 | 职责 |
 | --- | --- |
-| `scripts/uf_data.py` | 数据层：读库、摊分口径、全部聚合统计、报表内容常量 |
+| `scripts/uf_data.py` | 数据层：读库、摊分口径、全部聚合统计（含 `build_report()` / `cache_probe()`）、报表内容常量 |
 | `scripts/uf_text.py` | 纯文本渲染（CLI / TUI 那一份） |
 | `scripts/uf_png.py` | PNG 两版（tall 竖版 / 16:9·16:10 宽版）+ 主题与字体 |
 | `scripts/usage_full.py` | 薄壳：`argparse` + `main()`，把三块的公开名字原样导出 |
+| `__init__.py` | 命令注册 / 分发接管 / 图片投递（切图、重试、回落链） |
+| `dashboard/` | 面板后端 `plugin_api.py` + 前端 `dist/`（无构建步骤，直接是产物） |
+| `tool_notes.py` | 技能调用频次的小账本（`post_tool_call` 钩子，fail-open） |
 
 `uf_data.build_report()` 是唯一聚合实现，文本 / PNG / 面板 / `--json` 全消费它 ——
 改口径只改一处，四边同时生效。渲染层只消费聚合结果，不算数；否则面板和命令会各算各的。
@@ -220,7 +246,26 @@ brew install --cask font-noto-sans-sc  # macOS
 | PNG 版式 / 配色 / 字号 | `uf_png.py` |
 | 命令参数、CLI 入口 | `usage_full.py` |
 | 命令行为、图片投递、切图 | `__init__.py` |
-| 面板路由、缓存 | `dashboard/plugin_api.py` |
+| 面板路由、缓存、字段 | `dashboard/plugin_api.py` |
+| 面板界面 | `dashboard/dist/`（改完重启 dashboard，不走构建） |
+
+## 图片投递：切图、重试与落痕
+
+默认 PNG 由插件自己 `sendPhoto` 上传（成功后返回 `None`，适配器不再补发；失败/无 token 才回落纯文本）。
+这条链路有几个和「图能不能看清」直接相关的细节：
+
+- **长边切图**：Telegram 服务端把 photo 长边压到 2560，4686px 的竖版长图会被压成 1216×2560、小字全糊。
+  所以先按卡片间隙切图（像素守恒），再逐条 `sendPhoto` 发出去，**不是发相册**（相册是左右并排，不是上下）。
+- **没发出去的那几页不降级成一张长图**：某张失败时只把**剩余**切片改走 `sendDocument`（不二次压缩，
+  保留原图像素），其余照旧。宁可晚一点，也别退回糊图。
+- **只在连接阶段重试**：域名一次失败后按一组字面量 IP 重试（Host/SNI 仍是域名，证书照验）；
+  读超时/读到一半断开**不重试**——那一次可能已经送达，重试等于重发。
+- **每次投递落一行日志**：`$HERMES_HOME/cache/usage/upload-errors.log`（成功也记，超过 128 KB 轮转）。
+  起因是 no_agent cron 成功时会丢 stderr，某次「sendPhoto 失败回落 sendDocument」的原文就这样没了，
+  只能靠 sha256 反推走的哪条通道。现在是先看日志，再怀疑网络。
+
+细节（切图尺寸、回落链、`sha256` 判定、`probe_sendphoto.py` 不发消息验通路）见
+[AGENTS.md](AGENTS.md) 与 `tests/test_upload_resilience.py`。
 
 ## 兼容性与限制
 
@@ -234,19 +279,23 @@ brew install --cask font-noto-sans-sc  # macOS
 ```bash
 pip install pytest pillow ruff
 ruff check .                    # 期望 All checks passed
-python -m pytest tests -q
+python -m pytest tests -q       # 期望 124 passed / 1 skipped
 ```
 
 测试自己找脚本：先看本仓 `scripts/usage_full.py`，找不到才回落 `$HERMES_HOME/scripts/usage_full.py`
 （旧装法）。所以 clone 下来直接跑就行，不需要先装进插件目录。
 
-`tests/test_busy_path.py` 打的是 Hermes 自己的判定函数，需要能 import 到 `hermes_cli`：
+`tests/test_busy_path.py` 打的是 Hermes 自己的判定函数和忙碌态分发，需要能 import 到 `hermes_cli`：
 
 ```bash
 HERMES_REPO=/path/to/hermes/src python tests/test_busy_path.py
 ```
 
-拿不到源码树时它会自己跳过；同理 `tests/test_daily_entry.py` 只在有每日推送脚本时运行。
+它在 pytest 下会被 `conftest.collect_ignore` 整文件跳过（缺 `ruamel` 时），单独跑才有完整输出。
+**别给它指真实的 `HERMES_HOME`**：它自己造一次性假 home，并且显式 `USAGE_DETAILS_LOCAL=off`——
+个人副标题/落款会污染「实时块省略」这类断言。
+
+`tests/test_daily_entry.py` 只在有每日推送脚本时运行，否则整文件跳过。
 
 ## License
 

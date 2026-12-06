@@ -1,7 +1,7 @@
 """多 profile 汇总的契约测试（子代理实现 scripts/usage_full.py 时以本文件为准）。
 
 造一个假 HERMES_HOME（主库 + profiles/sub/state.db），只依赖标准库；
-不读真实 /opt/data，跑完由 tmp_path 自动清理。
+不读真实数据目录，跑完由 tmp_path 自动清理。
 """
 import argparse
 import importlib.util

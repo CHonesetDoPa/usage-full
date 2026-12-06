@@ -344,6 +344,26 @@
       });
     });
 
+    // 缓存挽回复盘：命中率回答不了「还能不能省」，这四类事件才说明未命中摊在哪
+    var probe = data.cache_probe || {};
+    var probeLines = [];
+    if (probe.miss_total) {
+      var cold = probe.cold || {}, gap = probe.gap || {}, sw = probe.switch || {}, cp = probe.compact || {};
+      probeLines.push(["冷启动", compact(cold.miss) + " tok · 占未命中 " + pct(cold.share) +
+        "（" + int(cold.rows) + " 行 / " + int(cold.calls) + " 次调用，缓存读为 0）"]);
+      probeLines.push(["中断后", int(gap.sessions) + " / " + int(probe.sessions) + " 个会话隔过 30 分钟 · 未命中占 " +
+        pct(gap.share)]);
+      probeLines.push(["切模型", int(sw.sessions) + " 个会话中途换过模型 · 切换行未命中占 " + pct(sw.share) +
+        (sw.miss ? "（" + compact(sw.miss) + " tok）" : "")]);
+      probeLines.push(["压缩后", (cp.sessions ? int(cp.sessions) + " 个会话 · 主链路未命中占 " + pct(cp.miss_share) : "窗口内无压缩") +
+        (cp.hit === null || cp.hit === undefined ? "" : " · 命中 " + pct(cp.hit) + " vs 干净 " + pct(cp.clean_hit))]);
+    }
+    var probePanel = probeLines.length ? h("div", null,
+      h("h3", { className: "ud-sub" }, "挽回复盘"),
+      h("div", { className: "ud-kv" }, probeLines.map(function (kv, i) {
+        return h("div", { key: "cp-" + i }, h("span", null, kv[0]), h("b", null, kv[1]));
+      }))) : null;
+
     var snap = data.session_stats || {};
     var snapshot = h("div", { className: "ud-kv" },
       h("div", null, h("span", null, "会话数"), h("b", null, int(snap.count))),
@@ -477,7 +497,8 @@
         h(Panel, { title: "缓存命中拆解", hint: "越高越省" },
           h("div", null, cacheLines,
             h("h3", { className: "ud-sub" }, "未命中归因"),
-            miss.length ? miss : h("div", { className: "ud-empty" }, "无"))),
+            miss.length ? miss : h("div", { className: "ud-empty" }, "无"),
+            probePanel)),
 
         h(Panel, { title: "会话画像", hint: "一口气烧多深" }, snapshot),
 

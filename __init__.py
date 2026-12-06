@@ -20,12 +20,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import http.client
 import json
 import logging
 import os
 import re
+import socket
+import ssl
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone, timedelta
 import urllib.request
 import uuid
@@ -67,6 +71,10 @@ ENV_FILE = HERMES_HOME / ".env"
 
 HTTP_TIMEOUT = 25               # 秒
 SCRIPT_TIMEOUT = 60             # 秒
+# Telegram API 的兜底字面量：本机 DNS 只给 api.telegram.org 一个 IPv4（149.154.166.110），
+# 那个地址抽风时域名请求整条失败 —— 网关适配器靠同一组 SEED_FALLBACK_IPS 兜底，插件原来没有。
+FALLBACK_IPS = ("149.154.166.110", "149.154.167.220")
+UPLOAD_LOG = HERMES_HOME / "cache" / "usage" / "upload-errors.log"
 GMT8 = timezone(timedelta(hours=8))
 _FALLBACK_PYTHON = "/usr/bin/python3"
 
@@ -375,17 +383,26 @@ def _split_long_png(path: str, max_side: int = 2560) -> list[str]:
     return parts or [path]
 
 
+def _page_number(path: str, default: int = 1) -> int:
+    """``usage-2026-11-23-000027-p2.png`` → 2；没切片编号（单张）时用 ``default``。"""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    m = re.search(r"-p(\d+)$", stem)
+    return int(m.group(1)) if m else default
+
+
 def _send_photo_split(token: str, chat_id: str, thread_id: str, path: str,
                       max_side: int = 2560) -> tuple:
     """按 Telegram 的 2560 长边上限切图，逐条 sendPhoto 发出去（不是文件）。
 
-    切图失败就回落单张（宁可糊也不能不发）；任何一张上传失败立刻报错，
-    由调用方走 sendDocument / 纯文本兜底。
+    返回 ``(ok, detail, pending)``：``pending`` 是**还没发出去**的切片路径（第一张就失败时是
+    全部切片），交给调用方当 document 继续投递 —— 剩下的页宁可晚一点，也别退回一张 4686px
+    的长图（微信/Telegram 都看不清）。切图失败就回落单张（宁可糊也不能不发）。
     """
     try:
         parts = _split_long_png(path, max_side)
     except Exception as exc:                     # 切图只是锦上添花，不许连坐投递
         logger.warning("usagedetails: 切图失败，回落单张：%s", exc)
+        _upload_log(f"切图失败，回落单张：{exc}")
         parts = [path]
     total = len(parts)
     for i, part in enumerate(parts):
@@ -393,8 +410,122 @@ def _send_photo_split(token: str, chat_id: str, thread_id: str, path: str,
         ok, detail = _send_image(token, chat_id, thread_id, part, as_document=False,
                                  caption=caption)
         if not ok:
-            return False, f"第 {i + 1}/{total} 张失败：{detail}"
-    return True, ""
+            return False, f"第 {i + 1}/{total} 张失败：{detail}", parts[i:]
+        _upload_log(f"sendPhoto 成功 {i + 1}/{total} chat={chat_id} "
+                    f"thread={thread_id or '-'} {os.path.basename(part)}")
+    return True, "", []
+
+
+def _upload_log(line: str) -> None:
+    """把投递结果写到 ``cache/usage/upload-errors.log``（每次投递一行，超过 128 KB 轮转）。
+
+    为什么落盘：no_agent cron 只在脚本失败时才带 stderr，成功时把 stderr 丢掉 —— 2026-11-24
+    那次「sendPhoto 失败，回落 sendDocument」的原文就这样没了，只能靠 sha256 反推通道。
+    """
+    try:
+        UPLOAD_LOG.parent.mkdir(parents=True, exist_ok=True)
+        if UPLOAD_LOG.is_file() and UPLOAD_LOG.stat().st_size > 128 * 1024:
+            UPLOAD_LOG.replace(UPLOAD_LOG.with_suffix(".log.1"))
+        stamp = datetime.now(GMT8).strftime("%Y-%m-%d %H:%M:%S")
+        with open(UPLOAD_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{stamp} {line}\n")
+    except Exception:                            # 记账失败不许连坐投递
+        logger.debug("usagedetails: 上传日志写入失败", exc_info=True)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """连到字面量 IP，但 SNI 与证书校验仍按 api.telegram.org。"""
+
+    def __init__(self, host: str, ip: str, timeout: float = HTTP_TIMEOUT):
+        self._tls = ssl.create_default_context()
+        super().__init__(host, timeout=timeout, context=self._tls)
+        self._pinned_ip = ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
+
+
+def _retryable_error(exc: BaseException) -> bool:
+    """连接阶段的失败才重试；读超时/读到一半断开不重试（那一次可能已经送达，重试=重发）。"""
+    if isinstance(exc, (ConnectionError, http.client.RemoteDisconnected)):
+        return True
+    reason = getattr(exc, "reason", None)
+    if reason is not None:                        # urllib.error.URLError
+        return isinstance(reason, (ConnectionError, ConnectionRefusedError, socket.gaierror))
+    return False
+
+
+def _error_text(text: str) -> tuple:
+    """从 Telegram 的错误响应里取 ``(description, retryable)``；不是 JSON 就给 ``("", None)``。
+
+    400 走 urllib 时是抛 ``HTTPError`` 的，错误体里那句人话（``Bad Request: chat not found``）
+    只有解析出来才有用 —— 不然落盘的是一整坨 JSON。
+    """
+    try:
+        payload = json.loads(text or "{}")
+    except Exception:
+        return "", None
+    if not isinstance(payload, dict):
+        return "", None
+    desc = str(payload.get("description") or "")
+    code = payload.get("error_code")
+    if not isinstance(code, int):
+        return desc, None
+    return desc, code in (429, 500, 502, 503, 504) or code >= 500
+
+
+def _telegram_post(token: str, endpoint: str, body: bytes, content_type: str,
+                   ip: str = "") -> tuple:
+    """POST 一次 multipart，返回 ``(ok, detail, retryable)``。
+
+    ``ip`` 为空走域名（urllib，便于测试打桩）；给定时钉到该字面量（Host/SNI 仍是域名）。
+    """
+    path = f"/bot{token}/{endpoint}"
+    error_text = ""
+    if ip:
+        conn = _PinnedHTTPSConnection("api.telegram.org", ip)
+        try:
+            conn.request("POST", path, body=body, headers={"Content-Type": content_type})
+            text = conn.getresponse().read().decode("utf-8", "replace")
+        except Exception as exc:
+            desc, code_retryable = _error_text(str(getattr(exc, "file", "") or ""))
+            return (False, (desc or str(exc)).replace(token, "[REDACTED]")[:300],
+                    code_retryable if code_retryable is not None else _retryable_error(exc))
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
+    else:
+        req = urllib.request.Request(
+            f"https://api.telegram.org{path}", data=body,
+            headers={"Content-Type": content_type}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                text = resp.read().decode("utf-8", "replace") or "{}"
+        except Exception as exc:
+            reader = getattr(exc, "read", None)
+            if callable(reader):
+                with contextlib.suppress(Exception):
+                    raw = reader()
+                    error_text = (raw.decode("utf-8", "replace")
+                                  if isinstance(raw, (bytes, bytearray)) else str(raw)) or ""
+            desc, code_retryable = _error_text(error_text)
+            detail = desc or error_text or str(exc)
+            return (False, detail.replace(token, "[REDACTED]")[:300].replace("\n", " "),
+                    code_retryable if code_retryable is not None else _retryable_error(exc))
+    try:
+        payload = json.loads(text or "{}")
+    except Exception:
+        return False, (text or "").replace(token, "[REDACTED]")[:300], True
+    if isinstance(payload, dict) and payload.get("ok"):
+        return True, "", False
+    if isinstance(payload, dict):
+        code = payload.get("error_code")
+        desc = str(payload.get("description") or payload)
+        retryable = bool(code in (429, 500, 502, 503, 504) or (code or 0) >= 500)
+    else:
+        desc, retryable = str(payload), True
+    return False, desc.replace(token, "[REDACTED]")[:300], retryable
 
 
 def _send_image(token: str, chat_id: str, thread_id: str, path: str,
@@ -404,6 +535,9 @@ def _send_image(token: str, chat_id: str, thread_id: str, path: str,
     ``as_document=True`` 走 sendDocument（Telegram 不再二次压缩，能看到 2200px 原图细节，
     但聊天里只有文件条目、没有内嵌预览）；``False`` 走 sendPhoto（有预览，长边上限 2560）。
     2026-11-11 CH 定：**默认 photo**，document 留作 photo 失败时的兜底通道。
+
+    传输：域名一次 → 失败且属连接阶段错误时，按 ``FALLBACK_IPS`` 逐个子面量重试
+    （2026-11-24 日报变文件的直接原因就是这里只有一次尝试）。
     """
     import mimetypes
     field = "document" if as_document else "photo"
@@ -425,26 +559,23 @@ def _send_image(token: str, chat_id: str, thread_id: str, path: str,
                    f'Content-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'.encode(),
                    f"Content-Type: {mime}\r\n\r\n".encode(), image_bytes, b"\r\n",
                    f"--{boundary}--\r\n".encode()])
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/{endpoint}",
-        data=b"".join(chunks),
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace") or "{}")
-    except Exception as exc:
-        detail = str(exc)
-        reader = getattr(exc, "read", None)
-        if callable(reader):
-            with contextlib.suppress(Exception):
-                detail = reader().decode("utf-8", "replace") or detail
-        return False, detail.replace(token, "[REDACTED]")[:300].replace("\n", " ")
-    if isinstance(body, dict) and body.get("ok"):
-        return True, ""
-    desc = str(body.get("description") or body) if isinstance(body, dict) else str(body)
-    return False, desc.replace(token, "[REDACTED]")[:300]
+    body = b"".join(chunks)
+    content_type = f"multipart/form-data; boundary={boundary}"
+
+    attempts = [""] + list(FALLBACK_IPS)
+    detail = ""
+    for i, ip in enumerate(attempts):
+        ok, detail, retryable = _telegram_post(token, endpoint, body, content_type, ip)
+        if ok:
+            if i:
+                _upload_log(f"{endpoint} 成功：第 {i + 1} 次尝试（经 {ip}）chat={chat_id}")
+            return True, ""
+        _upload_log(f"{endpoint} 失败：第 {i + 1}/{len(attempts)} 次"
+                    f"（{'经 ' + ip if ip else '域名'}）retryable={retryable}：{detail}")
+        if not retryable or i == len(attempts) - 1:
+            break
+        time.sleep(1.0 + i)
+    return False, detail
 
 
 def _handle(raw_args: str = "", target: tuple | None = None, live_block: str = "", dry_run: bool = False) -> str | None:
@@ -507,12 +638,23 @@ def _handle(raw_args: str = "", target: tuple | None = None, live_block: str = "
             if not token:
                 logger.warning("usagedetails: TELEGRAM_BOT_TOKEN 缺失，回落纯文本")
                 return plain_report()
-            # 默认发内嵌预览（sendPhoto）；长边超 2560 的竖版长图先切两张（Telegram 上限），
-            # 失败再退回原始文件（sendDocument，不压缩）
-            ok, detail = _send_photo_split(token, chat_id, thread_id, generated)
+            # 默认发内嵌预览（sendPhoto）；长边超 2560 的竖版长图先切两张（Telegram 上限）。
+            # photo 这一路挂了，只把**还没发出去的那几页**改走 sendDocument —— 不再退回一张
+            # 4686px 的整图（2026-11-24 日报就是这么变成文件的，长图在手机上根本读不了小字）。
+            ok, detail, pending = _send_photo_split(token, chat_id, thread_id, generated)
             if not ok:
-                logger.warning("usagedetails: sendPhoto 失败，回落 sendDocument：%s", detail)
-                ok, detail = _send_image(token, chat_id, thread_id, generated, as_document=True)
+                logger.warning("usagedetails: sendPhoto 失败，未发出的 %d 页改走 sendDocument：%s",
+                               len(pending), detail)
+                _upload_log(f"回落 sendDocument pending={len(pending)}：{detail}")
+                for i, part in enumerate(pending):
+                    no = _page_number(part, i + 1)
+                    cap = "" if len(pending) == 1 else f"第 {no} 页"
+                    ok, detail = _send_image(token, chat_id, thread_id, part,
+                                             as_document=True, caption=cap)
+                    if not ok:
+                        break
+                    _upload_log(f"sendDocument 成功 chat={chat_id} "
+                                f"thread={thread_id or '-'} {os.path.basename(part)}")
             if ok:
                 logger.debug("usagedetails: PNG 已发送 chat=%s thread=%s", chat_id, thread_id or "-")
                 return None

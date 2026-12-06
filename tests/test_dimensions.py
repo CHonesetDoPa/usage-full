@@ -1,7 +1,7 @@
 """报表新维度契约（CH 2026-11-03「B 完整版」）。
 
 实现方要在 scripts/usage_full.py 里提供下面这些名字/返回形状，并让
-render_plain / render_image 多出对应段落。测试只用假 HERMES_HOME，不碰真实 /opt/data。
+render_plain / render_image 多出对应段落。测试只用假 HERMES_HOME，不碰真实数据目录。
 """
 import argparse
 import importlib.util

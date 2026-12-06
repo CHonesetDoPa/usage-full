@@ -1,5 +1,5 @@
 # ruff 配置：让「代码层检查」有固定口径，不用每次手敲一长串 --select。
-# 用法：ruff check .        （在 /opt/data/plugins/usage-full 下）
+# 用法：ruff check .        （在插件根目录下）
 line-length = 120
 target-version = "py311"
 

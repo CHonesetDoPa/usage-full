@@ -21,7 +21,14 @@ import sys
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent / "__init__.py"
-SCRIPT = Path(__file__).resolve().parent.parent.parent.parent / "scripts" / "usage_full.py"
+# 后端脚本先找插件自带的 `scripts/`，再回落旧装法的 `$HERMES_HOME/scripts/`。
+# 以前这里是 `parents[3] / "scripts"`，等于写死「插件装在 $HERMES_HOME/plugins/xxx」：
+# 在仓库里或任意 clone 位置跑会指向不存在的路径（或更糟——指向 $HERMES_HOME/scripts
+# 的旧副本，让人以为通过了其实测的是另一份代码）。
+_HOME = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+SCRIPT = PLUGIN.parent / "scripts" / "usage_full.py"
+if not SCRIPT.is_file():                       # 旧装法：脚本在 $HERMES_HOME/scripts
+    SCRIPT = _HOME / "scripts" / "usage_full.py"
 REPO = os.environ.get("HERMES_REPO", "/opt/hermes")
 sys.path.insert(0, REPO)
 
@@ -256,9 +263,37 @@ _Src.thread_id = ""
 print()
 print("── 后端脚本：USAGE_DETAILS_LIVE_BLOCK 拼在报表最前面 ──")
 import subprocess  # noqa: E402
+import sqlite3  # noqa: E402
+import tempfile  # noqa: E402
 import textwrap  # noqa: E402
+import time  # noqa: E402
 
-_env = dict(os.environ, HERMES_HOME=str(SCRIPT.parent.parent),
+# HERMES_HOME 不能从「插件装在 $HERMES_HOME/plugins/xxx」反推：这在仓库里跑
+# （测试文件离插件的上级是仓库根）或在任意 clone 位置跑都指错地方，表现是读不到
+# 库 → 脚本 exit 1 → 「纯文本：含实时块」无声失败（2026-12-06 在干净 clone 上撞到）。
+# 用一次性假 home：造一行最小用量，脚本才会走到渲染分支（空表会提前
+# 「记账表为空」早退，实时块就无从拼装）。验的是实时块拼装，不是真实数据。
+_home = Path(tempfile.mkdtemp(prefix="usage-busy-"))
+_con = sqlite3.connect(_home / "state.db")
+_con.execute(
+    "CREATE TABLE session_model_usage (session_id TEXT, model TEXT, task TEXT,"
+    " api_call_count INTEGER, input_tokens INTEGER, output_tokens INTEGER,"
+    " cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER,"
+    " first_seen REAL, last_seen REAL)"
+)
+_now = time.time()
+_con.execute(
+    "INSERT INTO session_model_usage (session_id, model, task, api_call_count,"
+    " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+    " reasoning_tokens, first_seen, last_seen) VALUES ('s','m','main',1,100,20,900,0,0,?,?)",
+    (_now - 60, _now - 30),
+)
+_con.commit()
+_con.close()
+
+_env = dict(os.environ, HERMES_HOME=str(_home),
+            # 关掉本地个性化：个人副标题/落款会污染「实时块省略」这类断言
+            USAGE_DETAILS_LOCAL="off",
             USAGE_DETAILS_LIVE_BLOCK="📊 **会话 Token 使用统计**\n模型：`m`\n上下文：1 / 2（50%）")
 _p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True,
                     text=True, env=_env, timeout=60)

@@ -52,7 +52,7 @@ def tz_text() -> str:
     return f"UTC{sign}{hh:02d}:{mm:02d}" if mm else f"UTC{sign}{hh}"
 
 
-# HERMES_HOME → 脚本所在目录的上一级（容器里 = /opt/data）→ ~/.hermes
+# HERMES_HOME → 脚本所在目录的上一级（旧装法：$HERMES_HOME/scripts/）→ ~/.hermes
 def _resolve_home() -> str:
     env = os.environ.get("HERMES_HOME")
     if env and os.path.exists(os.path.join(env, "state.db")):
@@ -462,6 +462,7 @@ def by_hour(rows) -> list[tuple[int, list[int]]]:
 # 「比近 6 日均值低 67%」这类结论全被这件事污染。全历史跨午夜的行只占 2.3%，却带着
 # 17.3% 的 tokens，最长一行跨度 192 小时。
 HOUR = 3600.0
+GAP_SECONDS = 1800.0        # 「缓存没撑住」的判定：会话内相邻行隔了 30 分钟以上
 
 ATTRIB_MODES = ("split", "session")
 
@@ -1516,6 +1517,101 @@ def health_stats(day, raw=None, lo: float = 0.0, hi: float = float("inf"),  # no
 
 
 
+def cache_probe(src=None) -> dict:
+    """缓存挽回复盘：账面上「没被缓存救到」的那部分钱，落在哪几类事件上。
+
+    命中率本身回答不了「还能不能省」——96% 和 98% 在账单上差多少，取决于未命中
+    摊在哪些事件里、那些事件能不能改。这里只量四类，都从 (会话×模型×类别) 行算，
+    不需要新数据源：
+
+    * ``cold``     缓存读为 0 的行 = 从零重付一次常驻上下文（新会话首行、缓存过期）。
+    * ``gap``      会话内相邻行间隔 ≥30 分钟的会话 = 中断后缓存没撑住的那批。
+    * ``switch``   同一会话中途换模型 = 跨缓存域，之前的缓存一段也用不上。
+    * ``compact``  发生过 compression 的会话，它们主链路的未命中占比与命中率对照。
+
+    只喂本窗口的原始行（``raw_in_window``）；摊分过的行没有真实 first/last，算不了
+    间隔。返回的 share 分母一律是窗口的未命中 input，方便直接和【缓存命中拆解】
+    的未命中归因对齐。
+
+    行布局照 ``USAGE_SQL`` —— ``[first, calls, input, output, cache_read, cache_write,
+    reasoning, task, sid, model, last, profile]``。下标错一位不会报错，只会算出
+    「看着合理但差一截」的数（漏掉整列缓存读那种），所以这里全部走位置契约。
+    """
+    rows = [r for r in (src or []) if (r[1] or 0) > 0]
+    zero = [0, 0, 0]                    # calls, miss, rows
+    comp_sess = set()
+    main_miss = 0
+    comp_main_miss = 0
+    comp_io = [0, 0]                    # cache_read, miss（只算主链路）
+    clean_io = [0, 0]
+    per: dict = {}
+
+    for r in rows:
+        miss = r[2] or 0
+        key = (r[11] if len(r) > 11 else "default", r[8])
+        first = r[0]
+        last = r[10] if r[10] is not None else r[0]
+        per.setdefault(key, []).append((first, last))
+        if (r[4] or 0) == 0:
+            zero[0] += r[1] or 0
+            zero[1] += miss
+            zero[2] += 1
+        if r[7] == "compression":
+            comp_sess.add(key)
+        if (r[7] or "main") == "main":
+            main_miss += miss
+    total_miss = sum((r[2] or 0) for r in rows)
+    total_calls = sum((r[1] or 0) for r in rows)
+    all_sess = len(per)
+
+    gap_sess = set()
+    for key, spans in per.items():
+        spans.sort()
+        cur_e = spans[0][1]
+        for s, e in spans[1:]:
+            if s > cur_e and s - cur_e >= GAP_SECONDS:
+                gap_sess.add(key)
+            cur_e = max(cur_e, e)
+
+    sw_sess: dict = {}
+    for key, rs in group([r for r in rows if (r[7] or "main") == "main"],
+                         lambda r: ((r[11] if len(r) > 11 else "default"), r[8])).items():
+        rs.sort(key=lambda r: r[0])
+        seen = rs[0][9]
+        for r in rs:
+            if r[9] != seen:
+                sw_sess[key] = (r[2] or 0)
+                break
+        missed = sum((r[2] or 0) for r in rs)
+        cached = sum((r[4] or 0) for r in rs)
+        if key in comp_sess:
+            comp_io[0] += cached
+            comp_io[1] += missed
+            comp_main_miss += missed
+        else:
+            clean_io[0] += cached
+            clean_io[1] += missed
+
+    return {
+        "miss_total": int(round(total_miss)),
+        "calls": int(round(total_calls)),
+        "sessions": all_sess,
+        "cold": {"rows": zero[2], "calls": int(round(zero[0])),
+                 "miss": int(round(zero[1])), "share": share(zero[1], total_miss)},
+        "gap": {"sessions": len(gap_sess),
+                "share": share(sum((r[2] or 0) for r in rows
+                                    if (r[11] if len(r) > 11 else "default", r[8]) in gap_sess),
+                               total_miss)},
+        "switch": {"sessions": len(sw_sess),
+                   "miss": int(round(sum(sw_sess.values()))),
+                   "share": share(sum(sw_sess.values()), total_miss)},
+        "compact": {"sessions": len(comp_sess & set(per)),
+                    "miss_share": share(comp_main_miss, main_miss),
+                    "hit": hit_null(comp_io[0], comp_io[1]) if comp_io[0] or comp_io[1] else None,
+                    "clean_hit": hit_null(clean_io[0], clean_io[1]) if clean_io[0] or clean_io[1] else None},
+    }
+
+
 def insight_lines(lo: float, hi: float, day, roles=None, raw=None,
                   profile=None) -> list[str]:
     """【常驻 prompt】【单位产出】【上下文健康】三块。文本与 JSON 同一批函数算的。"""
@@ -1644,6 +1740,7 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
             "miss_attribution": [], "skills": skills_block(lo, hi), "cache": {},
             "session_stats": {}, "cumulative": {}, "anomaly": {},
             "prompt": prompt_stats(lo, hi, profile), "efficiency": {}, "health": {},
+            "cache_probe": {},
         })
         # 空窗口也要把读库失败带出去：以前这里直接 return，读不到库时报表显示
         # 「无记录」却一个 warning 都没有，看不出是真没数据还是库挂了（2026-11-20）
@@ -1779,6 +1876,7 @@ def build_report(kind: str, date_iso: str | None = None, limit: int = 5,
     report["prompt"] = prompt_stats(lo, hi, profile)
     report["efficiency"] = efficiency_stats(day, roles)
     report["health"] = health_stats(day, raw_in_window(raw, lo, hi), lo, hi, profile)
+    report["cache_probe"] = cache_probe(raw_in_window(raw, lo, hi))
     report["review"] = review_budget(day)
     _span_days = len({g8date(r[0]) for r in day})
     report["anomaly"] = anomaly(tot, rows,
